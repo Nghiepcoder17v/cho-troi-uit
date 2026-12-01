@@ -1,5 +1,7 @@
 -- DWH-only migration: convert dbo.dim_product to SCD Type 2 without deleting rows or facts.
 -- Run once against ChoTroUIT_DWH. The ETL metadata.create_all() does not alter existing tables.
+SET ANSI_NULLS ON;
+SET QUOTED_IDENTIFIER ON;
 SET XACT_ABORT ON;
 BEGIN TRANSACTION;
 
@@ -14,6 +16,8 @@ IF COL_LENGTH(N'dbo.dim_product', N'effective_to') IS NULL
     ALTER TABLE dbo.dim_product ADD effective_to DATETIME2(0) NULL;
 IF COL_LENGTH(N'dbo.dim_product', N'is_current') IS NULL
     ALTER TABLE dbo.dim_product ADD is_current BIT NULL;
+
+GO
 
 UPDATE dbo.dim_product
 SET source_updated_at = COALESCE(source_updated_at, listed_at),
