@@ -14,6 +14,7 @@ from sqlalchemy import (
     DateTime,
     desc,
     ForeignKey,
+    ForeignKeyConstraint,
     Index,
     Integer,
     Numeric,
@@ -23,6 +24,8 @@ from sqlalchemy import (
     UnicodeText,
     text,
 )
+from sqlalchemy import event
+from sqlalchemy.schema import DDL
 from sqlalchemy.orm import relationship
 
 from database import Base
@@ -412,3 +415,284 @@ class Review(Base):
     transaction = relationship("Transaction")
     reviewer = relationship("User", foreign_keys=[reviewer_id])
     reviewee = relationship("User", foreign_keys=[reviewee_id])
+
+
+class ReviewReport(Base):
+    """Dedicated moderation reports targeting individual reviews."""
+
+    __tablename__ = "review_reports"
+    __table_args__ = (
+        UniqueConstraint(
+            "review_id",
+            "report_id",
+            name="UQ_REVIEW_REPORTS_REVIEW_REPORT",
+        ),
+        CheckConstraint(
+            "status IN ('Submitted', 'InReview', 'Escalated', 'Dismissed', 'Actioned')",
+            name="CHK_ReviewReports_Status",
+        ),
+        Index(
+            "IX_ReviewReports_ReviewSubmitted",
+            "review_id",
+            desc("submitted_at"),
+            desc("report_id"),
+        ),
+        Index(
+            "IX_ReviewReports_StatusSubmitted",
+            "status",
+            "submitted_at",
+            "report_id",
+        ),
+        Index(
+            "IX_ReviewReports_ReporterSubmitted",
+            "reporter_user_id",
+            desc("submitted_at"),
+            desc("report_id"),
+        ),
+        Index(
+            "UX_ReviewReports_ReporterReviewActive",
+            "reporter_user_id",
+            "review_id",
+            unique=True,
+            mssql_where=text(
+                "status IN ('Submitted', 'InReview', 'Escalated')"
+            ),
+            sqlite_where=text(
+                "status IN ('Submitted', 'InReview', 'Escalated')"
+            ),
+        ),
+    )
+
+    report_id = Column(
+        BigInteger().with_variant(Integer, "sqlite"),
+        primary_key=True,
+        autoincrement=True,
+    )
+    review_id = Column(
+        Integer,
+        ForeignKey("reviews.review_id", name="FK_ReviewReports_Review", ondelete="NO ACTION"),
+        nullable=False,
+    )
+    reporter_user_id = Column(
+        Integer,
+        ForeignKey("users.user_id", name="FK_ReviewReports_Reporter", ondelete="NO ACTION"),
+        nullable=False,
+    )
+    reason_code = Column(String(32), nullable=False)
+    description = Column(Unicode(500), nullable=True)
+    status = Column(String(16), nullable=False, default="Submitted")
+    assigned_moderator_user_id = Column(
+        Integer,
+        ForeignKey(
+            "users.user_id",
+            name="FK_ReviewReports_AssignedModerator",
+            ondelete="NO ACTION",
+        ),
+        nullable=True,
+    )
+    review_started_at = Column(DateTime, nullable=True)
+    resolution_code = Column(String(32), nullable=True)
+    resolution_note = Column(Unicode(1000), nullable=True)
+    submitted_at = Column(DateTime, nullable=False, default=utcnow)
+    updated_at = Column(DateTime, nullable=False, default=utcnow, onupdate=utcnow)
+    resolved_at = Column(DateTime, nullable=True)
+
+
+class ReviewReportEscalation(Base):
+    """Append-only escalation history for a review report."""
+
+    __tablename__ = "review_report_escalations"
+    __table_args__ = (
+        CheckConstraint(
+            "(is_legacy = 0 AND actor_user_id IS NOT NULL AND reason IS NOT NULL"
+            " AND created_at IS NOT NULL)"
+            " OR (is_legacy = 1 AND actor_user_id IS NULL AND created_at IS NULL)",
+            name="CHK_ReviewReportEscalations_LegacyIdentity",
+        ),
+        Index(
+            "IX_ReviewReportEscalations_ReportCreated",
+            "report_id",
+            desc("created_at"),
+            desc("escalation_id"),
+        ),
+    )
+
+    escalation_id = Column(
+        BigInteger().with_variant(Integer, "sqlite"),
+        primary_key=True,
+        autoincrement=True,
+    )
+    report_id = Column(
+        BigInteger().with_variant(Integer, "sqlite"),
+        ForeignKey(
+            "review_reports.report_id",
+            name="FK_ReviewReportEscalations_Report",
+            ondelete="NO ACTION",
+        ),
+        nullable=False,
+    )
+    actor_user_id = Column(
+        Integer,
+        ForeignKey(
+            "users.user_id",
+            name="FK_ReviewReportEscalations_Actor",
+            ondelete="NO ACTION",
+        ),
+        nullable=True,
+    )
+    reason = Column(Unicode(1000), nullable=True)
+    created_at = Column(DateTime, nullable=True)
+    is_legacy = Column(Boolean, nullable=False, default=False)
+
+
+event.listen(
+    ReviewReportEscalation.__table__,
+    "after_create",
+    DDL(
+        """
+        CREATE TRIGGER TR_ReviewReportEscalations_BlockUpdate
+        BEFORE UPDATE ON review_report_escalations
+        BEGIN
+            SELECT RAISE(ABORT, 'Review report escalation history is append-only');
+        END;
+        """
+    ).execute_if(dialect="sqlite"),
+)
+
+event.listen(
+    ReviewReportEscalation.__table__,
+    "after_create",
+    DDL(
+        """
+        CREATE TRIGGER TR_ReviewReportEscalations_BlockDelete
+        BEFORE DELETE ON review_report_escalations
+        BEGIN
+            SELECT RAISE(ABORT, 'Review report escalation history is append-only');
+        END;
+        """
+    ).execute_if(dialect="sqlite"),
+)
+
+
+class ReviewModeration(Base):
+    """Latest effective moderation state for a review."""
+
+    __tablename__ = "review_moderation"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('Visible', 'Hidden')",
+            name="CHK_ReviewModeration_Status",
+        ),
+    )
+
+    review_id = Column(
+        Integer,
+        ForeignKey("reviews.review_id", name="FK_ReviewModeration_Review", ondelete="NO ACTION"),
+        primary_key=True,
+    )
+    status = Column(String(16), nullable=False)
+    updated_by_user_id = Column(
+        Integer,
+        ForeignKey(
+            "users.user_id",
+            name="FK_ReviewModeration_UpdatedBy",
+            ondelete="NO ACTION",
+        ),
+        nullable=False,
+    )
+    reason = Column(Unicode(1000), nullable=False)
+    created_at = Column(DateTime, nullable=False, default=utcnow)
+    updated_at = Column(DateTime, nullable=False, default=utcnow, onupdate=utcnow)
+
+
+class ReviewModerationAction(Base):
+    """Append-only history of review hide and restore transitions."""
+
+    __tablename__ = "review_moderation_actions"
+    __table_args__ = (
+        CheckConstraint(
+            "action_type IN ('Hide', 'Restore')",
+            name="CHK_ReviewModerationActions_ActionType",
+        ),
+        ForeignKeyConstraint(
+            ["review_id", "report_id"],
+            [
+                "review_reports.review_id",
+                "review_reports.report_id",
+            ],
+            name="FK_REVIEW_MOD_ACTION_REVIEW_REPORT",
+            ondelete="NO ACTION",
+        ),
+        Index(
+            "IX_ReviewModerationActions_ReviewCreated",
+            "review_id",
+            desc("created_at"),
+            desc("moderation_action_id"),
+        ),
+        Index(
+            "IX_ReviewModerationActions_ReportCreated",
+            "report_id",
+            desc("created_at"),
+            desc("moderation_action_id"),
+        ),
+    )
+
+    moderation_action_id = Column(
+        BigInteger().with_variant(Integer, "sqlite"),
+        primary_key=True,
+        autoincrement=True,
+    )
+    review_id = Column(
+        Integer,
+        ForeignKey(
+            "reviews.review_id",
+            name="FK_ReviewModerationActions_Review",
+            ondelete="NO ACTION",
+        ),
+        nullable=False,
+    )
+    report_id = Column(
+        BigInteger().with_variant(Integer, "sqlite"),
+        nullable=True,
+    )
+    administrator_id = Column(
+        Integer,
+        ForeignKey(
+            "users.user_id",
+            name="FK_ReviewModerationActions_Administrator",
+            ondelete="NO ACTION",
+        ),
+        nullable=False,
+    )
+    action_type = Column(String(16), nullable=False)
+    reason = Column(Unicode(1000), nullable=False)
+    created_at = Column(DateTime, nullable=False, default=utcnow)
+
+
+event.listen(
+    ReviewModerationAction.__table__,
+    "after_create",
+    DDL(
+        """
+        CREATE TRIGGER TR_ReviewModerationActions_BlockUpdate
+        BEFORE UPDATE ON review_moderation_actions
+        BEGIN
+            SELECT RAISE(ABORT, 'Review moderation action history is append-only');
+        END;
+        """
+    ).execute_if(dialect="sqlite"),
+)
+
+event.listen(
+    ReviewModerationAction.__table__,
+    "after_create",
+    DDL(
+        """
+        CREATE TRIGGER TR_ReviewModerationActions_BlockDelete
+        BEFORE DELETE ON review_moderation_actions
+        BEGIN
+            SELECT RAISE(ABORT, 'Review moderation action history is append-only');
+        END;
+        """
+    ).execute_if(dialect="sqlite"),
+)

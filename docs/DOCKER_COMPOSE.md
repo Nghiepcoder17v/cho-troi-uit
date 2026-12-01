@@ -37,7 +37,7 @@ The `sqlserver-data` named volume persists OLTP and DWH databases across contain
 
 On first start, `db-init` creates both databases. It runs `01_init_schema.sql` and `02_seed_reference_data.sql` only when `ChoTroUIT` has no user tables. If the database already contains tables, the initializer verifies the core application tables and leaves existing schema and data alone. A non-empty incomplete schema causes startup to stop with an error. This avoids silently running the destructive development schema script against an existing database.
 
-The initializer does not run migrations automatically. Back up an existing database, inspect its migration state, and apply the required scripts under `database_scripts/migrations/` in order before pointing an application at it. The DWH schema is created by the ETL when ETL first runs.
+The initializer does not run migrations automatically. Back up an existing database, inspect its migration state, and apply only the pending scripts under `database_scripts/migrations/` in dependency order before pointing an application at it. Never run the destructive base schema over an existing database. The complete OLTP sequence, preconditions, verification, and failure handling are documented in the [DB-6 rollout checklist](DB6_ROLLOUT_CHECKLIST.md). The DWH schema is created by the ETL when ETL first runs; upgrades from the legacy product dimension require the separate [DWH SCD2 migration](../database_scripts/migrations/20261111_dwh_product_scd2.sql) against a backed-up DWH database. Do not mix OLTP and DWH migration targets.
 
 ## Run ETL and analytics
 

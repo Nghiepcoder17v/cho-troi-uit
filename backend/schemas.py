@@ -208,11 +208,17 @@ class ReviewMineOut(BaseModel):
     updated_at: datetime
 
 
+class ReviewCreatedOut(ReviewMineOut):
+    reviewee_id: int
+
+
 class ReviewOut(ReviewMineOut):
     transaction_id: int
     reviewer_id: int
     reviewee_id: int
     reviewer: SellerOut
+    direction: Literal["received", "sent"]
+    counterparty: SellerOut
     product_title: str
 
 
@@ -360,6 +366,121 @@ class ProductReportEnvelope(BaseModel):
     data: ProductReportOut
 
 
+class ReviewReportCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason_code: str = Field(..., min_length=1, max_length=32)
+    description: Optional[str] = Field(None, max_length=500)
+
+    @field_validator("reason_code")
+    @classmethod
+    def _normalize_reason_code(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Mã lý do không được để trống")
+        return value
+
+    @field_validator("description")
+    @classmethod
+    def _normalize_description(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        value = value.strip()
+        return value or None
+
+
+class ReviewReportOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    report_id: int
+    review_id: int
+    reason_code: str
+    description: Optional[str] = None
+    status: Literal["Submitted", "InReview", "Escalated", "Dismissed", "Actioned"]
+    submitted_at: datetime
+    updated_at: datetime
+    resolved_at: Optional[datetime] = None
+    resolution_code: Optional[str] = None
+
+
+class ReviewReportEnvelope(BaseModel):
+    status: str = "success"
+    message: str
+    data: ReviewReportOut
+
+
+class ReviewReportListEnvelope(BaseModel):
+    status: str = "success"
+    data: list[ReviewReportOut]
+
+
+class ReviewModerationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str = Field(..., min_length=1, max_length=1000)
+    report_id: Optional[int] = Field(None, ge=1)
+    internal_note: Optional[str] = Field(None, max_length=1000)
+
+    @field_validator("reason")
+    @classmethod
+    def _normalize_reason(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Lý do không được để trống")
+        return value
+
+    @field_validator("internal_note")
+    @classmethod
+    def _normalize_internal_note(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        value = value.strip()
+        return value or None
+
+
+class ReviewRestoreRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str = Field(..., min_length=1, max_length=1000)
+
+    @field_validator("reason")
+    @classmethod
+    def _normalize_reason(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Lý do không được để trống")
+        return value
+
+
+class ReviewModerationDecisionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    decision: Literal["Dismiss", "Escalate"]
+    reason: str = Field(..., min_length=1, max_length=1000)
+
+    @field_validator("reason")
+    @classmethod
+    def _normalize_reason(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Lý do không được để trống")
+        return value
+
+
+class ReviewReportReleaseRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str = Field(..., min_length=1, max_length=1000)
+
+    @field_validator("reason")
+    @classmethod
+    def _normalize_reason(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Lý do không được để trống")
+        return value
+
+
 # ---------------------------------------------------------------- MODERATION (DB-6C)
 ModerationReportStatus = Literal["Submitted", "InReview", "Escalated", "Dismissed", "Actioned"]
 ModerationDecision = Literal["Dismissed", "Actioned", "Escalated"]
@@ -466,6 +587,83 @@ class ModerationActionOut(BaseModel):
     resolution_code: Optional[str] = None
     internal_note: Optional[str] = None
     occurred_at: datetime
+
+
+class ReviewModerationStateOut(BaseModel):
+    status: Literal["Visible", "Hidden"]
+
+
+class ReviewModerationActionOut(BaseModel):
+    moderation_action_id: int
+    report_id: Optional[int] = None
+    administrator_id: int
+    action_type: Literal["Hide", "Restore"]
+    reason: str
+    created_at: datetime
+
+
+class ReviewEscalationOut(BaseModel):
+    escalation_id: int
+    report_id: int
+    actor_user_id: Optional[int] = None
+    reason: Optional[str] = None
+    created_at: Optional[datetime] = None
+    is_legacy: bool
+
+
+class ReviewModerationReportOut(BaseModel):
+    report_id: int
+    review_id: int
+    reason_code: str
+    description: Optional[str] = None
+    status: Literal["Submitted", "InReview", "Escalated", "Dismissed", "Actioned"]
+    submitted_at: datetime
+    updated_at: datetime
+    assigned_moderator_user_id: Optional[int] = None
+    assigned_moderator_name: Optional[str] = None
+    review_started_at: Optional[datetime] = None
+    resolved_at: Optional[datetime] = None
+    resolution_code: Optional[str] = None
+
+
+class ReviewModerationReportDetailOut(ReviewModerationReportOut):
+    review: dict
+    transaction: dict
+    moderation: ReviewModerationStateOut
+    actions: list[ReviewModerationActionOut]
+
+
+class ReviewModerationQueueEnvelope(BaseModel):
+    status: str = "success"
+    data: list[ReviewModerationReportOut]
+    pagination: Pagination
+
+
+class ReviewModerationReportEnvelope(BaseModel):
+    status: str = "success"
+    message: str
+    data: ReviewModerationReportDetailOut
+
+
+class ReviewModerationDetailOut(BaseModel):
+    review: dict
+    reviewer: SellerOut
+    reviewee: SellerOut
+    transaction: dict
+    moderation: ReviewModerationStateOut
+    reports: list[ReviewModerationReportOut]
+    actions: list[ReviewModerationActionOut]
+    escalations: list[ReviewEscalationOut]
+
+
+class ReviewModerationDetailEnvelope(BaseModel):
+    status: str = "success"
+    data: ReviewModerationDetailOut
+
+
+class ReviewModerationMessageEnvelope(BaseModel):
+    status: str = "success"
+    message: str
 
 
 class ModerationReportDetailOut(ModerationReportOut):
@@ -620,7 +818,7 @@ class TransactionEventOut(BaseModel):
 class TransactionHistoryOut(TransactionOut):
     product_title: str
     buyer: SellerOut
-    seller: SellerOut
+    seller: Optional[SellerOut] = None
     my_review: Optional[ReviewMineOut] = None
     events: list[TransactionEventOut] = Field(default_factory=list)
 
@@ -691,7 +889,7 @@ class SellerReputationEnvelope(BaseModel):
 class ReviewEnvelope(BaseModel):
     status: str = "success"
     message: Optional[str] = None
-    data: ReviewMineOut
+    data: ReviewCreatedOut
 
 
 class ReviewListEnvelope(BaseModel):

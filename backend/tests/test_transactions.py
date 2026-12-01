@@ -346,6 +346,244 @@ def test_legacy_history_without_events_returns_empty_array(
     assert response.json()["data"][0]["events"] == []
 
 
+def test_cancelled_after_acceptance_keeps_historical_seller(
+    client, buyer_headers, seller_headers, product_id
+):
+    transaction_id = buy(client, buyer_headers, product_id).json()["data"]["transaction_id"]
+    assert accept(client, seller_headers, transaction_id).status_code == 200
+    assert client.post(
+        f"/api/transactions/{transaction_id}/cancel", headers=seller_headers
+    ).status_code == 200
+
+    buyer_history = client.get("/api/transactions/purchases", headers=buyer_headers)
+    seller_history = client.get("/api/transactions/sales", headers=seller_headers)
+    assert buyer_history.status_code == seller_history.status_code == 200
+    assert buyer_history.json()["data"][0]["seller"]["user_id"] == seller_history.json()["data"][0]["seller"]["user_id"]
+
+
+def test_history_uses_seller_acceptance_actor_after_product_owner_changes(
+    client, buyer_headers, seller_headers, product_id, session_factory
+):
+    from conftest import register_and_login
+
+    transaction_id = buy(client, buyer_headers, product_id).json()["data"]["transaction_id"]
+    assert accept(client, seller_headers, transaction_id).status_code == 200
+    assert confirm(client, buyer_headers, transaction_id).status_code == 200
+    assert confirm(client, seller_headers, transaction_id).status_code == 200
+    replacement_seller = register_and_login(client, "25520003")
+    replacement_seller_id = client.get("/api/users/me", headers=replacement_seller).json()["data"]["user_id"]
+    with session_factory() as session:
+        product = session.get(models.Product, product_id)
+        product.seller_id = replacement_seller_id
+        session.commit()
+
+    buyer_history = client.get("/api/transactions/purchases", headers=buyer_headers)
+    original_seller_history = client.get("/api/transactions/sales", headers=seller_headers)
+    replacement_history = client.get("/api/transactions/sales", headers=replacement_seller)
+    assert (
+        buyer_history.status_code
+        == original_seller_history.status_code
+        == replacement_history.status_code
+        == 200
+    )
+    assert buyer_history.json()["data"][0]["seller"]["user_id"] != replacement_seller_id
+    assert original_seller_history.json()["data"][0]["transaction_id"] == transaction_id
+    assert replacement_history.json()["data"] == []
+
+
+def test_legacy_completed_history_has_no_seller_attribution(
+    client, buyer_headers, product_id, session_factory
+):
+    buyer_id = client.get("/api/users/me", headers=buyer_headers).json()["data"]["user_id"]
+    with session_factory() as session:
+        product = session.get(models.Product, product_id)
+        product.status = "Sold"
+        transaction = models.Transaction(
+            product_id=product_id,
+            buyer_id=buyer_id,
+            amount=45000,
+            status="Completed",
+        )
+        session.add(transaction)
+        session.commit()
+        transaction_id = transaction.transaction_id
+
+    response = client.get("/api/transactions/purchases", headers=buyer_headers)
+    assert response.status_code == 200
+    item = next(item for item in response.json()["data"] if item["transaction_id"] == transaction_id)
+    assert item["seller"] is None
+
+
+def test_pending_reserved_history_uses_current_product_owner(
+    client, buyer_headers, seller_headers, product_id
+):
+    transaction_id = buy(client, buyer_headers, product_id).json()["data"]["transaction_id"]
+    response = client.get("/api/transactions/purchases", headers=buyer_headers)
+    assert response.status_code == 200
+    item = next(item for item in response.json()["data"] if item["transaction_id"] == transaction_id)
+    seller_id = client.get("/api/users/me", headers=seller_headers).json()["data"]["user_id"]
+    assert item["seller"]["user_id"] == seller_id
+
+
+def test_completed_history_without_seller_acceptance_has_no_seller(
+    client, buyer_headers, product_id, session_factory
+):
+    buyer_id = client.get("/api/users/me", headers=buyer_headers).json()["data"]["user_id"]
+    with session_factory() as session:
+        product = session.get(models.Product, product_id)
+        product.status = "Sold"
+        transaction = models.Transaction(
+            product_id=product_id,
+            buyer_id=buyer_id,
+            amount=45000,
+            status="Completed",
+        )
+        session.add(transaction)
+        session.commit()
+        session.add(
+            models.TransactionEvent(
+                transaction_id=transaction.transaction_id,
+                actor_user_id=buyer_id,
+                event_type="SELLER_CONFIRMED",
+                from_status="Accepted",
+                to_status="Completed",
+            )
+        )
+        session.commit()
+        transaction_id = transaction.transaction_id
+
+    response = client.get("/api/transactions/purchases", headers=buyer_headers)
+    assert response.status_code == 200
+    item = next(item for item in response.json()["data"] if item["transaction_id"] == transaction_id)
+    assert item["seller"] is None
+
+
+def test_inconsistent_seller_event_actors_fail_closed_in_history(
+    client, buyer_headers, seller_headers, product_id, session_factory
+):
+    from conftest import register_and_login
+
+    transaction_id = buy(client, buyer_headers, product_id).json()["data"]["transaction_id"]
+    assert accept(client, seller_headers, transaction_id).status_code == 200
+    other_seller = register_and_login(client, "25520003")
+    other_seller_id = client.get("/api/users/me", headers=other_seller).json()["data"]["user_id"]
+    with session_factory() as session:
+        session.add(
+            models.TransactionEvent(
+                transaction_id=transaction_id,
+                actor_user_id=other_seller_id,
+                event_type="SELLER_CONFIRMED",
+                from_status="Accepted",
+                to_status="Accepted",
+            )
+        )
+        session.commit()
+
+    response = client.get("/api/transactions/purchases", headers=buyer_headers)
+    assert response.status_code == 200
+    item = next(item for item in response.json()["data"] if item["transaction_id"] == transaction_id)
+    assert item["seller"] is None
+
+
+def _history_seller(client, buyer_headers, transaction_id):
+    response = client.get("/api/transactions/purchases", headers=buyer_headers)
+    assert response.status_code == 200
+    item = next(item for item in response.json()["data"] if item["transaction_id"] == transaction_id)
+    return item["seller"]
+
+
+def test_null_seller_confirmed_actor_fails_closed(
+    client, buyer_headers, seller_headers, product_id, session_factory
+):
+    transaction_id = buy(client, buyer_headers, product_id).json()["data"]["transaction_id"]
+    assert accept(client, seller_headers, transaction_id).status_code == 200
+    with session_factory() as session:
+        session.add(
+            models.TransactionEvent(
+                transaction_id=transaction_id,
+                actor_user_id=None,
+                event_type="SELLER_CONFIRMED",
+                from_status="Accepted",
+                to_status="Accepted",
+            )
+        )
+        session.commit()
+
+    assert _history_seller(client, buyer_headers, transaction_id) is None
+
+
+def test_null_seller_cancelled_actor_fails_closed(
+    client, buyer_headers, seller_headers, product_id, session_factory
+):
+    transaction_id = buy(client, buyer_headers, product_id).json()["data"]["transaction_id"]
+    assert accept(client, seller_headers, transaction_id).status_code == 200
+    with session_factory() as session:
+        session.add(
+            models.TransactionEvent(
+                transaction_id=transaction_id,
+                actor_user_id=None,
+                event_type="SELLER_CANCELLED",
+                from_status="Accepted",
+                to_status="Cancelled",
+            )
+        )
+        session.commit()
+
+    assert _history_seller(client, buyer_headers, transaction_id) is None
+
+
+def test_null_system_completion_actor_does_not_invalidate_seller(
+    client, buyer_headers, seller_headers, product_id
+):
+    transaction_id = buy(client, buyer_headers, product_id).json()["data"]["transaction_id"]
+    assert accept(client, seller_headers, transaction_id).status_code == 200
+    assert confirm(client, buyer_headers, transaction_id).status_code == 200
+    assert confirm(client, seller_headers, transaction_id).status_code == 200
+    seller_id = client.get("/api/users/me", headers=seller_headers).json()["data"]["user_id"]
+
+    assert _history_seller(client, buyer_headers, transaction_id)["user_id"] == seller_id
+
+
+def test_same_seller_actor_remains_valid(
+    client, buyer_headers, seller_headers, product_id, session_factory
+):
+    transaction_id = buy(client, buyer_headers, product_id).json()["data"]["transaction_id"]
+    assert accept(client, seller_headers, transaction_id).status_code == 200
+    seller_id = client.get("/api/users/me", headers=seller_headers).json()["data"]["user_id"]
+    with session_factory() as session:
+        session.add(
+            models.TransactionEvent(
+                transaction_id=transaction_id,
+                actor_user_id=seller_id,
+                event_type="SELLER_CONFIRMED",
+                from_status="Accepted",
+                to_status="Accepted",
+            )
+        )
+        session.commit()
+
+    assert _history_seller(client, buyer_headers, transaction_id)["user_id"] == seller_id
+
+
+def test_pending_reserved_does_not_fallback_after_malformed_seller_event(
+    client, buyer_headers, seller_headers, product_id, session_factory
+):
+    transaction_id = buy(client, buyer_headers, product_id).json()["data"]["transaction_id"]
+    with session_factory() as session:
+        session.add(
+            models.TransactionEvent(
+                transaction_id=transaction_id,
+                actor_user_id=None,
+                event_type="SELLER_CONFIRMED",
+                from_status="Pending",
+                to_status="Pending",
+            )
+        )
+        session.commit()
+
+    assert _history_seller(client, buyer_headers, transaction_id) is None
+
+
 def test_non_participant_cannot_read_another_transactions_events(
     client, buyer_headers, product_id
 ):

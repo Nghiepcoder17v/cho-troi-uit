@@ -8,7 +8,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import case, delete, func, or_, select, text, true, update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session, aliased, joinedload
 
 import models
@@ -1300,23 +1300,49 @@ def get_product(product_id: int, db: Session = Depends(get_db)):
 def list_user_reviews(user_id: int, db: Session = Depends(get_db)):
     if db.get(models.User, user_id) is None:
         raise HTTPException(status_code=404, detail="Người dùng không tồn tại")
+    return {"status": "success", "data": _review_history(db, user_id)}
 
+
+def _public_review_visibility_condition():
+    return ~select(models.ReviewModeration.review_id).where(
+        models.ReviewModeration.review_id == models.Review.review_id,
+        models.ReviewModeration.status == "Hidden",
+    ).exists()
+
+
+def _review_history(db: Session, user_id: int) -> list[dict]:
+    reviewer_user = aliased(models.User)
+    reviewee_user = aliased(models.User)
     rows = db.execute(
-        select(models.Review, models.User, models.Product)
-        .join(models.User, models.Review.reviewer_id == models.User.user_id)
+        select(
+            models.Review,
+            reviewer_user,
+            reviewee_user,
+            models.Product,
+        )
+        .join(reviewer_user, models.Review.reviewer_id == reviewer_user.user_id)
+        .join(reviewee_user, models.Review.reviewee_id == reviewee_user.user_id)
         .join(
             models.Transaction,
             models.Review.transaction_id == models.Transaction.transaction_id,
         )
         .join(models.Product, models.Transaction.product_id == models.Product.product_id)
         .where(
-            models.Review.reviewee_id == user_id,
+            or_(
+                models.Review.reviewee_id == user_id,
+                models.Review.reviewer_id == user_id,
+            ),
             models.Transaction.status == "Completed",
+            _public_review_visibility_condition(),
         )
         .order_by(models.Review.created_at.desc(), models.Review.review_id.desc())
     ).all()
-    data = [
-        {
+    data = []
+    for review, reviewer, reviewee, product in rows:
+        direction = "sent" if review.reviewer_id == user_id else "received"
+        counterparty = reviewee if direction == "sent" else reviewer
+        data.append(
+            {
             "review_id": review.review_id,
             "transaction_id": review.transaction_id,
             "reviewer_id": review.reviewer_id,
@@ -1329,11 +1355,34 @@ def list_user_reviews(user_id: int, db: Session = Depends(get_db)):
                 "user_id": reviewer.user_id,
                 "full_name": reviewer.full_name,
             },
+            "direction": direction,
+            "counterparty": {
+                "user_id": counterparty.user_id,
+                "full_name": counterparty.full_name,
+            },
             "product_title": product.title,
-        }
-        for review, reviewer, product in rows
-    ]
-    return {"status": "success", "data": data}
+            }
+        )
+    return data
+
+
+def _qualifying_seller_reviews_statement(user_id: int):
+    historical_seller_id = _historical_seller_expression()
+    return (
+        select(models.Review)
+        .join(
+            models.Transaction,
+            models.Review.transaction_id == models.Transaction.transaction_id,
+        )
+        .join(models.Product, models.Transaction.product_id == models.Product.product_id)
+        .where(
+            models.Transaction.status == "Completed",
+            models.Review.reviewer_id == models.Transaction.buyer_id,
+            models.Review.reviewee_id == user_id,
+            historical_seller_id == user_id,
+            _public_review_visibility_condition(),
+        )
+    )
 
 
 def _compute_reputation(db: Session, user_id: int) -> dict[str, object]:
@@ -1350,41 +1399,20 @@ def _compute_reputation(db: Session, user_id: int) -> dict[str, object]:
             models.Transaction.status == "Completed",
         )
     ) or 0
-    review_count = db.scalar(
-        select(func.count(models.Review.review_id))
-        .join(
-            models.Transaction,
-            models.Review.transaction_id == models.Transaction.transaction_id,
-        )
-        .where(
-            models.Review.reviewee_id == user_id,
-            models.Transaction.status == "Completed",
-        )
-    ) or 0
+    qualifying_reviews = _qualifying_seller_reviews_statement(user_id).subquery()
+    review_count = (
+        db.scalar(select(func.count()).select_from(qualifying_reviews)) or 0
+    )
     average_rating = db.scalar(
-        select(func.avg(models.Review.rating))
-        .join(
-            models.Transaction,
-            models.Review.transaction_id == models.Transaction.transaction_id,
-        )
-        .where(
-            models.Review.reviewee_id == user_id,
-            models.Transaction.status == "Completed",
-        )
+        select(func.avg(qualifying_reviews.c.rating))
     )
     score = round(float(average_rating), 1) if average_rating is not None else None
     distribution = {str(rating): 0 for rating in range(1, 6)}
     for rating, count in db.execute(
-        select(models.Review.rating, func.count(models.Review.review_id))
-        .join(
-            models.Transaction,
-            models.Review.transaction_id == models.Transaction.transaction_id,
-        )
-        .where(
-            models.Review.reviewee_id == user_id,
-            models.Transaction.status == "Completed",
-        )
-        .group_by(models.Review.rating)
+        select(
+            qualifying_reviews.c.rating,
+            func.count(),
+        ).group_by(qualifying_reviews.c.rating)
     ).all():
         distribution[str(rating)] = int(count)
     label = (
@@ -1864,14 +1892,34 @@ def create_transaction_review(
     current_user: models.User = Depends(get_current_user),
 ):
     transaction, product = _get_transaction_context(db, transaction_id)
-    is_buyer = transaction.buyer_id == current_user.user_id
-    is_seller = product.seller_id == current_user.user_id
-    if not (is_buyer or is_seller):
-        raise HTTPException(status_code=403, detail="Bạn không tham gia giao dịch này")
     if transaction.status != "Completed":
+        is_buyer = transaction.buyer_id == current_user.user_id
+        is_seller = product.seller_id == current_user.user_id
+        if not (is_buyer or is_seller):
+            raise HTTPException(status_code=403, detail="Bạn không tham gia giao dịch này")
         raise HTTPException(status_code=409, detail="Chỉ giao dịch Completed mới được đánh giá")
 
-    reviewee_id = product.seller_id if is_buyer else transaction.buyer_id
+    is_buyer = transaction.buyer_id == current_user.user_id
+
+    historical_seller_id = db.scalar(
+        select(_historical_seller_expression())
+        .select_from(models.Transaction)
+        .join(models.Product, models.Transaction.product_id == models.Product.product_id)
+        .where(models.Transaction.transaction_id == transaction_id)
+    )
+    if historical_seller_id is None:
+        if not is_buyer:
+            raise HTTPException(status_code=403, detail="Bạn không tham gia giao dịch này")
+        raise HTTPException(
+            status_code=409,
+            detail="Không thể xác minh người bán lịch sử của giao dịch",
+        )
+
+    is_seller = historical_seller_id == current_user.user_id
+    if not (is_buyer or is_seller):
+        raise HTTPException(status_code=403, detail="Bạn không tham gia giao dịch này")
+
+    reviewee_id = historical_seller_id if is_buyer else transaction.buyer_id
     if reviewee_id == current_user.user_id:
         raise HTTPException(status_code=400, detail="Bạn không thể tự đánh giá chính mình")
 
@@ -1908,6 +1956,660 @@ def create_transaction_review(
     }
 
 
+def _review_report_data(
+    report: models.ReviewReport,
+    *,
+    assigned_moderator_name: Optional[str] = None,
+) -> dict:
+    return {
+        "report_id": report.report_id,
+        "review_id": report.review_id,
+        "reason_code": report.reason_code,
+        "description": report.description,
+        "status": report.status,
+        "submitted_at": report.submitted_at,
+        "updated_at": report.updated_at,
+        "assigned_moderator_user_id": report.assigned_moderator_user_id,
+        "assigned_moderator_name": assigned_moderator_name,
+        "review_started_at": report.review_started_at,
+        "resolved_at": report.resolved_at,
+        "resolution_code": report.resolution_code,
+    }
+
+
+def _review_escalation_history(db: Session, report_id: int) -> list[dict]:
+    escalations = db.scalars(
+        select(models.ReviewReportEscalation)
+        .where(models.ReviewReportEscalation.report_id == report_id)
+        .order_by(
+            models.ReviewReportEscalation.created_at.asc(),
+            models.ReviewReportEscalation.escalation_id.asc(),
+        )
+    ).all()
+    return [
+        {
+            "escalation_id": escalation.escalation_id,
+            "report_id": escalation.report_id,
+            "actor_user_id": escalation.actor_user_id,
+            "reason": escalation.reason,
+            "created_at": escalation.created_at,
+            "is_legacy": escalation.is_legacy,
+        }
+        for escalation in escalations
+    ]
+
+
+def _escalate_review_report(
+    db: Session,
+    report: models.ReviewReport,
+    *,
+    actor_user_id: int,
+    reason: str,
+    occurred_at,
+) -> None:
+    db.add(
+        models.ReviewReportEscalation(
+            report_id=report.report_id,
+            actor_user_id=actor_user_id,
+            reason=reason,
+            created_at=occurred_at,
+            is_legacy=False,
+        )
+    )
+    report.status = "Escalated"
+    report.assigned_moderator_user_id = None
+    report.resolved_at = None
+    report.updated_at = occurred_at
+    try:
+        db.flush()
+    except SQLAlchemyError:
+        db.rollback()
+        raise
+
+
+def _review_moderation_action_data(action: models.ReviewModerationAction) -> dict:
+    return {
+        "moderation_action_id": action.moderation_action_id,
+        "report_id": action.report_id,
+        "administrator_id": action.administrator_id,
+        "action_type": action.action_type,
+        "reason": action.reason,
+        "created_at": action.created_at,
+    }
+
+
+def _lock_review_report(db: Session, report_id: int) -> models.ReviewReport:
+    report = db.scalar(
+        select(models.ReviewReport)
+        .where(models.ReviewReport.report_id == report_id)
+        .with_hint(
+            models.ReviewReport,
+            "WITH (UPDLOCK, HOLDLOCK)",
+            dialect_name="mssql",
+        )
+    )
+    if report is None:
+        raise HTTPException(status_code=404, detail="Báo cáo đánh giá không tồn tại")
+    return report
+
+
+@app.post(
+    "/api/reviews/{review_id}/reports",
+    response_model=schemas.ReviewReportEnvelope,
+    status_code=201,
+)
+def submit_review_report(
+    review_id: int,
+    body: schemas.ReviewReportCreate,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
+    review = db.scalar(
+        select(models.Review)
+        .where(models.Review.review_id == review_id)
+        .with_hint(models.Review, "WITH (UPDLOCK, HOLDLOCK)", dialect_name="mssql")
+    )
+    if review is None:
+        raise HTTPException(status_code=404, detail="Đánh giá không tồn tại")
+    if review.reviewer_id == current_user.user_id:
+        raise HTTPException(status_code=400, detail="Bạn không thể báo cáo đánh giá của chính mình")
+
+    moderation = db.get(models.ReviewModeration, review_id)
+    if moderation is not None and moderation.status == "Hidden":
+        raise HTTPException(status_code=409, detail="Đánh giá đã bị ẩn")
+
+    active_report = db.scalar(
+        select(models.ReviewReport.report_id)
+        .where(
+            models.ReviewReport.review_id == review_id,
+            models.ReviewReport.reporter_user_id == current_user.user_id,
+            models.ReviewReport.status.in_(("Submitted", "InReview", "Escalated")),
+        )
+    )
+    if active_report is not None:
+        raise HTTPException(status_code=409, detail="Bạn đã gửi báo cáo đang xử lý cho đánh giá này")
+
+    now = models.utcnow()
+    report = models.ReviewReport(
+        review_id=review_id,
+        reporter_user_id=current_user.user_id,
+        reason_code=body.reason_code,
+        description=body.description,
+        status="Submitted",
+        submitted_at=now,
+        updated_at=now,
+    )
+    db.add(report)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        duplicate = db.scalar(
+            select(models.ReviewReport.report_id)
+            .where(
+                models.ReviewReport.review_id == review_id,
+                models.ReviewReport.reporter_user_id == current_user.user_id,
+                models.ReviewReport.status.in_(("Submitted", "InReview", "Escalated")),
+            )
+        )
+        if duplicate is not None:
+            raise HTTPException(status_code=409, detail="Bạn đã gửi báo cáo đang xử lý cho đánh giá này")
+        raise
+    db.refresh(report)
+    return {
+        "status": "success",
+        "message": "Đã tiếp nhận báo cáo đánh giá.",
+        "data": _review_report_data(report),
+    }
+
+
+@app.get(
+    "/api/reviews/reports/mine",
+    response_model=schemas.ReviewReportListEnvelope,
+)
+def list_my_review_reports(
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
+    reports = db.scalars(
+        select(models.ReviewReport)
+        .where(models.ReviewReport.reporter_user_id == current_user.user_id)
+        .order_by(
+            models.ReviewReport.submitted_at.desc(),
+            models.ReviewReport.report_id.desc(),
+        )
+    ).all()
+    return {
+        "status": "success",
+        "data": [_review_report_data(report) for report in reports],
+    }
+
+
+@app.get(
+    "/api/moderation/review-reports",
+    response_model=schemas.ReviewModerationQueueEnvelope,
+)
+def list_review_moderation_reports(
+    status: Optional[str] = Query(None),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+    db: Session = Depends(get_db),
+    moderator: tuple[models.User, str] = Depends(require_moderator),
+):
+    valid_statuses = {
+        "Submitted",
+        "InReview",
+        "Escalated",
+        "Dismissed",
+        "Actioned",
+    }
+    conditions = []
+    if status is not None:
+        if status not in valid_statuses:
+            raise HTTPException(status_code=422, detail="Trạng thái báo cáo không hợp lệ")
+        conditions.append(models.ReviewReport.status == status)
+    else:
+        conditions.append(
+            models.ReviewReport.status.in_(("Submitted", "InReview", "Escalated"))
+        )
+    total = (
+        db.scalar(
+            select(func.count()).select_from(models.ReviewReport).where(*conditions)
+        )
+        or 0
+    )
+    reports = db.scalars(
+        select(models.ReviewReport)
+        .where(*conditions)
+        .order_by(
+            models.ReviewReport.submitted_at.asc(),
+            models.ReviewReport.report_id.asc(),
+        )
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+    ).all()
+    data = []
+    for report in reports:
+        assigned_name = None
+        if report.assigned_moderator_user_id is not None:
+            assigned = db.get(models.User, report.assigned_moderator_user_id)
+            assigned_name = assigned.full_name if assigned is not None else None
+        data.append(_review_report_data(report, assigned_moderator_name=assigned_name))
+    return {
+        "status": "success",
+        "data": data,
+        "pagination": {
+            "current_page": page,
+            "page_size": page_size,
+            "total_items": total,
+            "total_pages": math.ceil(total / page_size) if total else 0,
+        },
+    }
+
+
+def _review_detail_context(db: Session, review: models.Review) -> tuple[dict, dict, models.User, models.User]:
+    transaction = db.get(models.Transaction, review.transaction_id)
+    reviewer = db.get(models.User, review.reviewer_id)
+    reviewee = db.get(models.User, review.reviewee_id)
+    if transaction is None or reviewer is None or reviewee is None:
+        raise HTTPException(status_code=409, detail="Dữ liệu đánh giá không đầy đủ")
+    review_data = {
+        "review_id": review.review_id,
+        "transaction_id": review.transaction_id,
+        "reviewer_id": review.reviewer_id,
+        "reviewee_id": review.reviewee_id,
+        "rating": review.rating,
+        "comment": review.comment,
+        "created_at": review.created_at,
+        "updated_at": review.updated_at,
+    }
+    transaction_data = {
+        "transaction_id": transaction.transaction_id,
+        "product_id": transaction.product_id,
+        "buyer_id": transaction.buyer_id,
+        "status": transaction.status,
+        "amount": float(transaction.amount),
+    }
+    return review_data, transaction_data, reviewer, reviewee
+
+
+@app.get(
+    "/api/moderation/review-reports/{report_id}",
+    response_model=schemas.ReviewModerationReportEnvelope,
+)
+def get_review_moderation_report(
+    report_id: int,
+    db: Session = Depends(get_db),
+    moderator: tuple[models.User, str] = Depends(require_moderator),
+):
+    report = db.get(models.ReviewReport, report_id)
+    if report is None:
+        raise HTTPException(status_code=404, detail="Báo cáo đánh giá không tồn tại")
+    review = db.get(models.Review, report.review_id)
+    if review is None:
+        raise HTTPException(status_code=409, detail="Dữ liệu đánh giá không đầy đủ")
+    review_data, transaction_data, _, _ = _review_detail_context(db, review)
+    moderation = db.get(models.ReviewModeration, review.review_id)
+    actions = db.scalars(
+        select(models.ReviewModerationAction)
+        .where(models.ReviewModerationAction.review_id == review.review_id)
+        .order_by(
+            models.ReviewModerationAction.created_at.asc(),
+            models.ReviewModerationAction.moderation_action_id.asc(),
+        )
+    ).all()
+    assigned_name = None
+    if report.assigned_moderator_user_id is not None:
+        assigned = db.get(models.User, report.assigned_moderator_user_id)
+        assigned_name = assigned.full_name if assigned is not None else None
+    return {
+        "status": "success",
+        "message": "Đã lấy chi tiết báo cáo đánh giá.",
+        "data": {
+            **_review_report_data(report, assigned_moderator_name=assigned_name),
+            "review": review_data,
+            "transaction": transaction_data,
+            "moderation": {
+                "status": moderation.status if moderation is not None else "Visible",
+            },
+            "actions": [
+                _review_moderation_action_data(action) for action in actions
+            ],
+        },
+    }
+
+
+@app.post(
+    "/api/moderation/review-reports/{report_id}/claim",
+    response_model=schemas.ReviewModerationReportEnvelope,
+)
+def claim_review_moderation_report(
+    report_id: int,
+    db: Session = Depends(get_db),
+    moderator: tuple[models.User, str] = Depends(require_moderator),
+):
+    current_user, role_code = moderator
+    report = _lock_review_report(db, report_id)
+    if report.status == "InReview":
+        if report.assigned_moderator_user_id != current_user.user_id:
+            raise HTTPException(status_code=409, detail="Báo cáo đang được người điều hành khác nhận")
+    elif report.status == "Submitted":
+        report.status = "InReview"
+        report.assigned_moderator_user_id = current_user.user_id
+        if report.review_started_at is None:
+            report.review_started_at = models.utcnow()
+        report.updated_at = models.utcnow()
+    elif report.status == "Escalated":
+        if role_code != "ADMIN":
+            raise HTTPException(status_code=403, detail="Chỉ ADMIN có thể nhận báo cáo đã chuyển cấp")
+        if report.assigned_moderator_user_id is not None:
+            raise HTTPException(status_code=409, detail="Báo cáo đã được người điều hành khác nhận")
+        report.status = "InReview"
+        report.assigned_moderator_user_id = current_user.user_id
+        if report.review_started_at is None:
+            report.review_started_at = models.utcnow()
+        report.updated_at = models.utcnow()
+    else:
+        raise HTTPException(status_code=409, detail="Báo cáo không còn ở trạng thái có thể nhận")
+    try:
+        db.commit()
+    except SQLAlchemyError:
+        db.rollback()
+        raise
+    db.refresh(report)
+    return get_review_moderation_report(
+        report_id,
+        db=db,
+        moderator=moderator,
+    )
+
+
+@app.post(
+    "/api/moderation/review-reports/{report_id}/release",
+    response_model=schemas.ReviewModerationReportEnvelope,
+)
+def release_review_moderation_report(
+    report_id: int,
+    body: schemas.ReviewReportReleaseRequest,
+    db: Session = Depends(get_db),
+    moderator: tuple[models.User, str] = Depends(require_moderator),
+):
+    current_user, _ = moderator
+    report = _lock_review_report(db, report_id)
+    if report.status != "InReview":
+        raise HTTPException(status_code=409, detail="Chỉ có thể trả báo cáo đang được xem xét")
+    if report.assigned_moderator_user_id != current_user.user_id:
+        raise HTTPException(status_code=403, detail="Chỉ người đang nhận báo cáo mới có thể trả báo cáo")
+    report.status = "Submitted"
+    report.assigned_moderator_user_id = None
+    report.resolution_code = None
+    report.resolution_note = None
+    report.resolved_at = None
+    report.updated_at = models.utcnow()
+    try:
+        db.commit()
+    except SQLAlchemyError:
+        db.rollback()
+        raise
+    db.refresh(report)
+    return get_review_moderation_report(
+        report_id,
+        db=db,
+        moderator=moderator,
+    )
+
+
+@app.post(
+    "/api/moderation/review-reports/{report_id}/decision",
+    response_model=schemas.ReviewModerationReportEnvelope,
+)
+def decide_review_moderation_report(
+    report_id: int,
+    body: schemas.ReviewModerationDecisionRequest,
+    db: Session = Depends(get_db),
+    moderator: tuple[models.User, str] = Depends(require_moderator),
+):
+    current_user, _ = moderator
+    report = _lock_review_report(db, report_id)
+    if (
+        report.status != "InReview"
+        or report.assigned_moderator_user_id != current_user.user_id
+    ):
+        raise HTTPException(status_code=409, detail="Chỉ người đang nhận báo cáo mới có thể ra quyết định")
+    now = models.utcnow()
+    if body.decision == "Dismiss":
+        report.status = "Dismissed"
+        report.resolution_code = "Dismissed"
+        report.resolution_note = body.reason
+        report.resolved_at = now
+    else:
+        _escalate_review_report(
+            db,
+            report,
+            actor_user_id=current_user.user_id,
+            reason=body.reason,
+            occurred_at=now,
+        )
+    report.updated_at = now
+    try:
+        db.commit()
+    except SQLAlchemyError:
+        db.rollback()
+        raise
+    db.refresh(report)
+    return get_review_moderation_report(
+        report_id,
+        db=db,
+        moderator=moderator,
+    )
+
+
+@app.post(
+    "/api/moderation/reviews/{review_id}/hide",
+    response_model=schemas.ReviewModerationMessageEnvelope,
+)
+def hide_review(
+    review_id: int,
+    body: schemas.ReviewModerationRequest,
+    db: Session = Depends(get_db),
+    current_admin: models.User = Depends(require_admin),
+):
+    review = db.scalar(
+        select(models.Review)
+        .where(models.Review.review_id == review_id)
+        .with_hint(models.Review, "WITH (UPDLOCK, HOLDLOCK)", dialect_name="mssql")
+    )
+    if review is None:
+        raise HTTPException(status_code=404, detail="Đánh giá không tồn tại")
+    moderation = db.scalar(
+        select(models.ReviewModeration)
+        .where(models.ReviewModeration.review_id == review_id)
+        .with_hint(
+            models.ReviewModeration,
+            "WITH (UPDLOCK, HOLDLOCK)",
+            dialect_name="mssql",
+        )
+    )
+    if moderation is not None and moderation.status == "Hidden":
+        raise HTTPException(status_code=409, detail="Đánh giá đã ở trạng thái ẩn")
+
+    now = models.utcnow()
+    supplied_report = None
+    if body.report_id is not None:
+        supplied_report = _lock_review_report(db, body.report_id)
+        if supplied_report.review_id != review_id:
+            raise HTTPException(status_code=409, detail="Báo cáo không thuộc đánh giá này")
+        if supplied_report.status not in ("Submitted", "InReview", "Escalated"):
+            raise HTTPException(status_code=409, detail="Báo cáo không còn ở trạng thái xử lý")
+
+    if moderation is None:
+        moderation = models.ReviewModeration(
+            review_id=review_id,
+            status="Hidden",
+            updated_by_user_id=current_admin.user_id,
+            reason=body.reason,
+            created_at=now,
+            updated_at=now,
+        )
+        db.add(moderation)
+    else:
+        moderation.status = "Hidden"
+        moderation.updated_by_user_id = current_admin.user_id
+        moderation.reason = body.reason
+        moderation.updated_at = now
+
+    action = models.ReviewModerationAction(
+        review_id=review_id,
+        report_id=body.report_id,
+        administrator_id=current_admin.user_id,
+        action_type="Hide",
+        reason=body.reason,
+        created_at=now,
+    )
+    db.add(action)
+
+    if supplied_report is not None:
+        supplied_report.status = "Actioned"
+        supplied_report.resolution_code = "Actioned"
+        supplied_report.resolution_note = body.internal_note or body.reason
+        supplied_report.resolved_at = now
+        supplied_report.updated_at = now
+
+    try:
+        db.commit()
+    except SQLAlchemyError:
+        db.rollback()
+        raise
+    return {
+        "status": "success",
+        "message": "Đã ẩn đánh giá.",
+    }
+
+
+@app.post(
+    "/api/moderation/reviews/{review_id}/restore",
+    response_model=schemas.ReviewModerationMessageEnvelope,
+)
+def restore_review(
+    review_id: int,
+    body: schemas.ReviewRestoreRequest,
+    db: Session = Depends(get_db),
+    current_admin: models.User = Depends(require_admin),
+):
+    review = db.scalar(
+        select(models.Review)
+        .where(models.Review.review_id == review_id)
+        .with_hint(models.Review, "WITH (UPDLOCK, HOLDLOCK)", dialect_name="mssql")
+    )
+    if review is None:
+        raise HTTPException(status_code=404, detail="Đánh giá không tồn tại")
+    moderation = db.scalar(
+        select(models.ReviewModeration)
+        .where(models.ReviewModeration.review_id == review_id)
+        .with_hint(
+            models.ReviewModeration,
+            "WITH (UPDLOCK, HOLDLOCK)",
+            dialect_name="mssql",
+        )
+    )
+    if moderation is None or moderation.status != "Hidden":
+        raise HTTPException(status_code=409, detail="Đánh giá không ở trạng thái ẩn")
+
+    unresolved = db.scalar(
+        select(models.ReviewReport.report_id)
+        .where(
+            models.ReviewReport.review_id == review_id,
+            models.ReviewReport.status.in_(("Submitted", "InReview", "Escalated")),
+        )
+        .limit(1)
+    )
+    if unresolved is not None:
+        raise HTTPException(status_code=409, detail="Đánh giá vẫn còn báo cáo chưa được giải quyết")
+
+    now = models.utcnow()
+    moderation.status = "Visible"
+    moderation.updated_by_user_id = current_admin.user_id
+    moderation.reason = body.reason
+    moderation.updated_at = now
+    db.add(
+        models.ReviewModerationAction(
+            review_id=review_id,
+            report_id=None,
+            administrator_id=current_admin.user_id,
+            action_type="Restore",
+            reason=body.reason,
+            created_at=now,
+        )
+    )
+    try:
+        db.commit()
+    except SQLAlchemyError:
+        db.rollback()
+        raise
+    return {
+        "status": "success",
+        "message": "Đã khôi phục đánh giá.",
+    }
+
+
+@app.get(
+    "/api/moderation/reviews/{review_id}",
+    response_model=schemas.ReviewModerationDetailEnvelope,
+)
+def get_review_moderation_detail(
+    review_id: int,
+    db: Session = Depends(get_db),
+    current_admin: models.User = Depends(require_admin),
+):
+    review = db.get(models.Review, review_id)
+    if review is None:
+        raise HTTPException(status_code=404, detail="Đánh giá không tồn tại")
+    review_data, transaction_data, reviewer, reviewee = _review_detail_context(db, review)
+    moderation = db.get(models.ReviewModeration, review_id)
+    reports = db.scalars(
+        select(models.ReviewReport)
+        .where(models.ReviewReport.review_id == review_id)
+        .order_by(
+            models.ReviewReport.submitted_at.asc(),
+            models.ReviewReport.report_id.asc(),
+        )
+    ).all()
+    actions = db.scalars(
+        select(models.ReviewModerationAction)
+        .where(models.ReviewModerationAction.review_id == review_id)
+        .order_by(
+            models.ReviewModerationAction.created_at.asc(),
+            models.ReviewModerationAction.moderation_action_id.asc(),
+        )
+    ).all()
+    escalations = []
+    for report in reports:
+        escalations.extend(_review_escalation_history(db, report.report_id))
+    return {
+        "status": "success",
+        "data": {
+            "review": review_data,
+            "reviewer": {
+                "user_id": reviewer.user_id,
+                "full_name": reviewer.full_name,
+            },
+            "reviewee": {
+                "user_id": reviewee.user_id,
+                "full_name": reviewee.full_name,
+            },
+            "transaction": transaction_data,
+            "moderation": {
+                "status": moderation.status if moderation is not None else "Visible",
+            },
+            "reports": [_review_report_data(report) for report in reports],
+            "actions": [
+                _review_moderation_action_data(action) for action in actions
+            ],
+            "escalations": escalations,
+        },
+    }
+
+
 @app.patch("/api/reviews/{review_id}", response_model=schemas.ReviewEnvelope)
 def update_review(
     review_id: int,
@@ -1933,6 +2635,101 @@ def update_review(
     }
 
 
+_SELLER_ACTOR_EVENT_TYPES = (
+    "SELLER_ACCEPTED",
+    "SELLER_REJECTED",
+    "SELLER_CANCELLED",
+    "SELLER_CONFIRMED",
+)
+
+
+def _historical_seller_expression():
+    seller_event_actor_id = (
+        select(models.TransactionEvent.actor_user_id)
+        .where(
+            models.TransactionEvent.transaction_id == models.Transaction.transaction_id,
+            models.TransactionEvent.event_type.in_(_SELLER_ACTOR_EVENT_TYPES),
+            models.TransactionEvent.actor_user_id.is_not(None),
+        )
+        .order_by(
+            models.TransactionEvent.occurred_at.asc(),
+            models.TransactionEvent.event_id.asc(),
+        )
+        .limit(1)
+        .correlate(models.Transaction)
+        .scalar_subquery()
+    )
+    seller_event_actor_count = (
+        select(func.count(func.distinct(models.TransactionEvent.actor_user_id)))
+        .where(
+            models.TransactionEvent.transaction_id == models.Transaction.transaction_id,
+            models.TransactionEvent.event_type.in_(_SELLER_ACTOR_EVENT_TYPES),
+            models.TransactionEvent.actor_user_id.is_not(None),
+        )
+        .correlate(models.Transaction)
+        .scalar_subquery()
+    )
+    seller_event_count = (
+        select(func.count(models.TransactionEvent.event_id))
+        .where(
+            models.TransactionEvent.transaction_id == models.Transaction.transaction_id,
+            models.TransactionEvent.event_type.in_(_SELLER_ACTOR_EVENT_TYPES),
+        )
+        .correlate(models.Transaction)
+        .scalar_subquery()
+    )
+    seller_event_null_actor_count = (
+        select(func.count(models.TransactionEvent.event_id))
+        .where(
+            models.TransactionEvent.transaction_id == models.Transaction.transaction_id,
+            models.TransactionEvent.event_type.in_(_SELLER_ACTOR_EVENT_TYPES),
+            models.TransactionEvent.actor_user_id.is_(None),
+        )
+        .correlate(models.Transaction)
+        .scalar_subquery()
+    )
+    accepted_event_exists = (
+        select(models.TransactionEvent.event_id)
+        .where(
+            models.TransactionEvent.transaction_id == models.Transaction.transaction_id,
+            models.TransactionEvent.event_type == "SELLER_ACCEPTED",
+            models.TransactionEvent.actor_user_id.is_not(None),
+        )
+        .correlate(models.Transaction)
+        .exists()
+    )
+    consistent_event_seller = case(
+        (
+            (seller_event_count > 0)
+            & (seller_event_null_actor_count == 0)
+            & (seller_event_actor_count == 1),
+            seller_event_actor_id,
+        ),
+        else_=None,
+    )
+    return case(
+        (
+            models.Transaction.status == "Completed",
+            case(
+                (
+                    accepted_event_exists
+                    & (seller_event_null_actor_count == 0)
+                    & (seller_event_actor_count == 1),
+                    seller_event_actor_id,
+                ),
+                else_=None,
+            ),
+        ),
+        (seller_event_count > 0, consistent_event_seller),
+        (
+            (models.Transaction.status == "Pending")
+            & (models.Product.status == "Reserved"),
+            models.Product.seller_id,
+        ),
+        else_=None,
+    )
+
+
 def _transaction_history(
     db: Session,
     user_id: int,
@@ -1941,13 +2738,17 @@ def _transaction_history(
 ) -> list[dict]:
     buyer_user = aliased(models.User)
     seller_user = aliased(models.User)
-    user_column = models.Transaction.buyer_id if buyer else models.Product.seller_id
+    historical_seller_id = _historical_seller_expression()
     rows = db.execute(
         select(models.Transaction, models.Product, buyer_user, seller_user)
         .join(models.Product, models.Transaction.product_id == models.Product.product_id)
         .join(buyer_user, models.Transaction.buyer_id == buyer_user.user_id)
-        .join(seller_user, models.Product.seller_id == seller_user.user_id)
-        .where(user_column == user_id)
+        .outerjoin(seller_user, historical_seller_id == seller_user.user_id)
+        .where(
+            models.Transaction.buyer_id == user_id
+            if buyer
+            else historical_seller_id == user_id
+        )
         .order_by(models.Transaction.transaction_date.desc(), models.Transaction.transaction_id.desc())
     ).all()
     transaction_ids = [transaction.transaction_id for transaction, *_ in rows]
@@ -1987,6 +2788,7 @@ def _transaction_history(
             select(models.Review).where(
                 models.Review.reviewer_id == user_id,
                 models.Review.transaction_id.in_(transaction_ids),
+                _public_review_visibility_condition(),
             )
         ).all()
         if transaction_ids
@@ -2008,7 +2810,11 @@ def _transaction_history(
                 "seller_confirmed_at": transaction.seller_confirmed_at,
                 "product_title": product.title,
                 "buyer": {"user_id": buyer_user.user_id, "full_name": buyer_user.full_name},
-                "seller": {"user_id": seller_user.user_id, "full_name": seller_user.full_name},
+                "seller": (
+                    {"user_id": seller_user.user_id, "full_name": seller_user.full_name}
+                    if seller_user is not None
+                    else None
+                ),
                 "my_review": (
                     {
                         "review_id": own_review.review_id,
