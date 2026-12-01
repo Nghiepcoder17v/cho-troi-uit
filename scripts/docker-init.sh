@@ -47,4 +47,15 @@ else
   echo "Identity security schema is already present."
 fi
 
+phase3_schema_parts=$(run_sql -d ChoTroUIT -h -1 -W -Q "SET NOCOUNT ON; SELECT (CASE WHEN OBJECT_ID(N'dbo.REVIEW_REPORT_RELEASES', N'U') IS NOT NULL THEN 1 ELSE 0 END) + (CASE WHEN OBJECT_ID(N'dbo.PRODUCT_MEDIA', N'U') IS NOT NULL THEN 1 ELSE 0 END);" | tr -d '[:space:]')
+if [ "$phase3_schema_parts" = "0" ]; then
+  echo "Applying additive Phase 3 moderation audit and product media migration."
+  run_sql -d ChoTroUIT -i /database_scripts/migrations/20261202_phase3_moderation_release_media.sql
+elif [ "$phase3_schema_parts" != "2" ]; then
+  echo "Phase 3 schema is partially present. No migration was run; inspect and repair it manually." >&2
+  exit 1
+else
+  echo "Phase 3 schema is already present."
+fi
+
 echo "Database initialization check completed. DWH tables are created by the ETL on its first run."

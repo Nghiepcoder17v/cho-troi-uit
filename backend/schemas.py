@@ -315,6 +315,20 @@ class ProductUpdate(BaseModel):
         return v
 
 
+class ProductMediaOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    media_id: int
+    url: str
+    content_type: str
+    size_bytes: int
+    width: int
+    height: int
+    sort_order: int
+    is_cover: bool
+    alt_text: Optional[str] = None
+
+
 class ProductOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -327,6 +341,7 @@ class ProductOut(BaseModel):
     status: str
     created_at: datetime
     seller: SellerOut
+    media: list[ProductMediaOut] = []
 
 
 class ProductHistoryOut(ProductOut):
@@ -358,6 +373,18 @@ class FavoriteItemOut(BaseModel):
 
 class ProductCreated(BaseModel):
     product_id: int
+
+
+class ProductMediaOrderRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    media_ids: list[int] = Field(..., min_length=1)
+
+
+class ProductMediaEnvelope(BaseModel):
+    status: str = "success"
+    message: str
+    data: ProductMediaOut
 
 
 # ---------------------------------------------------------------- PRODUCT REPORTS
@@ -515,6 +542,14 @@ class ReviewReportReleaseRequest(BaseModel):
         return value
 
 
+class ReviewReleaseOut(BaseModel):
+    release_id: int
+    report_id: int
+    actor_user_id: int
+    reason: str
+    created_at: datetime
+
+
 # ---------------------------------------------------------------- MODERATION (DB-6C)
 ModerationReportStatus = Literal["Submitted", "InReview", "Escalated", "Dismissed", "Actioned"]
 ModerationDecision = Literal["Dismissed", "Actioned", "Escalated"]
@@ -665,6 +700,7 @@ class ReviewModerationReportDetailOut(ReviewModerationReportOut):
     transaction: dict
     moderation: ReviewModerationStateOut
     actions: list[ReviewModerationActionOut]
+    releases: list[ReviewReleaseOut] = []
 
 
 class ReviewModerationQueueEnvelope(BaseModel):
@@ -688,6 +724,7 @@ class ReviewModerationDetailOut(BaseModel):
     reports: list[ReviewModerationReportOut]
     actions: list[ReviewModerationActionOut]
     escalations: list[ReviewEscalationOut]
+    releases: list[ReviewReleaseOut] = []
 
 
 class ReviewModerationDetailEnvelope(BaseModel):

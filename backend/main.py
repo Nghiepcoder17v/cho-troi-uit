@@ -2,21 +2,30 @@ import math
 import os
 import hashlib
 import secrets
+import io
+import uuid
 from datetime import timedelta
 from decimal import Decimal
 from typing import Optional
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import case, delete, func, or_, select, text, true, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session, aliased, joinedload
 
+from PIL import Image, ImageOps
+
 import models
 import schemas
 from database import get_db
 from email_delivery import EmailDeliveryError, EmailSender, get_email_sender
+from media_storage import (
+    LocalFileMediaStorage,
+    MediaStorage,
+    create_media_storage,
+)
 from rate_limit import enforce_rate_limit
 from security import (
     ACCESS_TOKEN_COOKIE_NAME,
@@ -1422,6 +1431,148 @@ def change_my_password(
 # ==========================================================================
 # 2. DANH MỤC & SẢN PHẨM
 # ==========================================================================
+MAX_PRODUCT_MEDIA = 8
+MAX_MEDIA_FILE_BYTES = 10 * 1024 * 1024
+MAX_MEDIA_DIMENSION = 8000
+MAX_MEDIA_PIXELS = 40_000_000
+
+
+def get_media_storage() -> MediaStorage:
+    return create_media_storage()
+
+
+def _clean_image(payload: bytes) -> tuple[bytes, str, int, int]:
+    if len(payload) > MAX_MEDIA_FILE_BYTES:
+        raise HTTPException(status_code=413, detail="Ảnh vượt quá dung lượng 10 MiB")
+    try:
+        Image.MAX_IMAGE_PIXELS = MAX_MEDIA_PIXELS
+        with Image.open(io.BytesIO(payload)) as source:
+            source.verify()
+        with Image.open(io.BytesIO(payload)) as source:
+            actual_format = source.format
+            source = ImageOps.exif_transpose(source)
+            width, height = source.size
+            if width > MAX_MEDIA_DIMENSION or height > MAX_MEDIA_DIMENSION:
+                raise HTTPException(status_code=422, detail="Chiều dài hoặc rộng ảnh vượt 8000 pixels")
+            if width * height > MAX_MEDIA_PIXELS:
+                raise HTTPException(status_code=422, detail="Ảnh vượt quá 40 megapixels")
+            if actual_format not in {"JPEG", "PNG", "WEBP"}:
+                raise HTTPException(status_code=415, detail="Chỉ chấp nhận JPEG, PNG hoặc WebP")
+            if actual_format == "JPEG":
+                cleaned = source.convert("RGB")
+                mime = "image/jpeg"
+                output_format = "JPEG"
+            elif actual_format == "PNG":
+                cleaned = source.convert("RGBA")
+                mime = "image/png"
+                output_format = "PNG"
+            else:
+                cleaned = source.convert("RGBA")
+                mime = "image/webp"
+                output_format = "WEBP"
+            buffer = io.BytesIO()
+            cleaned.save(buffer, format=output_format)
+            cleaned_payload = buffer.getvalue()
+            if len(cleaned_payload) > MAX_MEDIA_FILE_BYTES:
+                raise HTTPException(status_code=413, detail="Ảnh vượt quá dung lượng 10 MiB")
+            return cleaned_payload, mime, width, height
+    except HTTPException:
+        raise
+    except (OSError, ValueError, Image.DecompressionBombError):
+        raise HTTPException(status_code=415, detail="Tệp không phải ảnh hợp lệ")
+
+
+def _active_media(db: Session, product_id: int) -> list[models.ProductMedia]:
+    return db.scalars(
+        select(models.ProductMedia)
+        .where(
+            models.ProductMedia.product_id == product_id,
+            models.ProductMedia.lifecycle == "Active",
+        )
+        .order_by(
+            models.ProductMedia.sort_order.asc(),
+            models.ProductMedia.media_id.asc(),
+        )
+    ).all()
+
+
+def _media_data(
+    db: Session,
+    media: models.ProductMedia,
+    storage: MediaStorage,
+) -> dict:
+    return {
+        "media_id": media.media_id,
+        "url": storage.create_read_url(media.object_key),
+        "content_type": media.content_type,
+        "size_bytes": media.size_bytes,
+        "width": media.width,
+        "height": media.height,
+        "sort_order": media.sort_order,
+        "is_cover": media.is_cover,
+        "alt_text": media.alt_text,
+    }
+
+
+def _product_data(
+    db: Session,
+    product: models.Product,
+    storage: MediaStorage,
+) -> dict:
+    seller = product.seller
+    data = {
+        "product_id": product.product_id,
+        "category_id": product.category_id,
+        "title": product.title,
+        "description": product.description,
+        "price": float(product.price),
+        "condition": product.condition,
+        "status": product.status,
+        "created_at": product.created_at,
+        "seller": {
+            "user_id": seller.user_id,
+            "full_name": seller.full_name,
+        },
+        "media": [
+            _media_data(db, media, storage)
+            for media in _active_media(db, product.product_id)
+        ],
+    }
+    if hasattr(product, "moderation") and product.moderation is not None:
+        data["moderation_status"] = "Held" if product.moderation.is_held else None
+    return data
+
+
+def _lock_media_product(
+    db: Session,
+    product_id: int,
+    current_user: models.User,
+) -> models.Product:
+    product = db.scalar(
+        select(models.Product)
+        .where(models.Product.product_id == product_id)
+        .with_hint(models.Product, "WITH (UPDLOCK, HOLDLOCK)", dialect_name="mssql")
+    )
+    if product is None:
+        raise HTTPException(status_code=404, detail="Sản phẩm không tồn tại")
+    if product.seller_id != current_user.user_id:
+        raise HTTPException(status_code=403, detail="Chỉ người bán sở hữu sản phẩm mới quản lý được ảnh")
+    if product.status != "Available":
+        raise HTTPException(status_code=409, detail="Không thể sửa ảnh khi sản phẩm không còn đang mở bán")
+    moderation = db.get(models.ProductModeration, product.product_id)
+    if moderation is not None and moderation.is_held:
+        raise HTTPException(status_code=409, detail="Không thể sửa ảnh khi sản phẩm đang bị giữ")
+    open_transaction = db.scalar(
+        select(models.Transaction.transaction_id).where(
+            models.Transaction.product_id == product.product_id,
+            models.Transaction.status.in_(("Pending", "Accepted")),
+        )
+    )
+    if open_transaction is not None:
+        raise HTTPException(status_code=409, detail="Không thể sửa ảnh khi có giao dịch đang mở")
+    return product
+
+
 @app.get("/api/categories", response_model=schemas.CategoryListEnvelope)
 def list_categories(db: Session = Depends(get_db)):
     rows = db.scalars(select(models.Category).order_by(models.Category.category_id)).all()
@@ -1491,9 +1642,10 @@ def list_products(
         .offset((page - 1) * page_size)
         .limit(page_size)
     ).all()
+    storage = get_media_storage()
     return {
         "status": "success",
-        "data": rows,
+        "data": [_product_data(db, row, storage) for row in rows],
         "pagination": {
             "current_page": page,
             "page_size": page_size,
@@ -1530,6 +1682,191 @@ def create_product(
     }
 
 
+@app.post("/api/products/{product_id}/media", response_model=schemas.ProductMediaEnvelope)
+async def upload_product_media(
+    product_id: int,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+    storage: MediaStorage = Depends(get_media_storage),
+):
+    _lock_media_product(db, product_id, current_user)
+    active = _active_media(db, product_id)
+    if len(active) >= MAX_PRODUCT_MEDIA:
+        raise HTTPException(status_code=409, detail="Sản phẩm đã đạt tối đa 8 ảnh")
+
+    payload = await file.read(MAX_MEDIA_FILE_BYTES + 1)
+    cleaned_payload, content_type, width, height = _clean_image(payload)
+    extension = {"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp"}[content_type]
+    object_key = f"products/{product_id}/{uuid.uuid4().hex}.{extension}"
+
+    try:
+        storage.put_bytes(object_key, cleaned_payload, content_type)
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Không thể lưu ảnh trên storage") from exc
+
+    has_cover = not any(item.is_cover for item in active)
+    next_order = (max((item.sort_order for item in active), default=-1) + 1)
+    record = models.ProductMedia(
+        product_id=product_id,
+        uploader_user_id=current_user.user_id,
+        object_key=object_key,
+        content_type=content_type,
+        size_bytes=len(cleaned_payload),
+        width=width,
+        height=height,
+        sort_order=next_order,
+        is_cover=has_cover,
+        lifecycle="Active",
+        alt_text=None,
+        created_at=models.utcnow(),
+    )
+    db.add(record)
+    try:
+        db.commit()
+    except SQLAlchemyError:
+        db.rollback()
+        try:
+            storage.delete(object_key)
+        except Exception:
+            pass
+        raise HTTPException(status_code=500, detail="Không thể lưu metadata ảnh")
+    db.refresh(record)
+    return {
+        "status": "success",
+        "message": "Đã tải ảnh sản phẩm.",
+        "data": _media_data(db, record, storage),
+    }
+
+
+@app.patch("/api/products/{product_id}/media/order")
+def reorder_product_media(
+    product_id: int,
+    body: schemas.ProductMediaOrderRequest,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
+    _lock_media_product(db, product_id, current_user)
+    active = _active_media(db, product_id)
+    active_ids = [item.media_id for item in active]
+    requested = body.media_ids
+    if len(requested) != len(set(requested)):
+        raise HTTPException(status_code=422, detail="Danh sách ảnh chứa media ID trùng lặp")
+    if set(requested) != set(active_ids) or len(requested) != len(active_ids):
+        raise HTTPException(status_code=422, detail="Danh sách ảnh phải chứa đủ media ID đang hoạt động")
+
+    for index, media_id in enumerate(requested):
+        media = db.get(models.ProductMedia, media_id)
+        if media is None or media.product_id != product_id:
+            raise HTTPException(status_code=422, detail="Media ID không thuộc sản phẩm")
+        media.sort_order = -(index + 1)
+    db.flush()
+    for index, media_id in enumerate(requested):
+        db.get(models.ProductMedia, media_id).sort_order = index
+    try:
+        db.commit()
+    except SQLAlchemyError:
+        db.rollback()
+        raise
+    return {"status": "success", "message": "Đã cập nhật thứ tự ảnh.", "data": {"media_ids": requested}}
+
+
+@app.patch("/api/products/{product_id}/media/{media_id}/cover")
+def set_product_media_cover(
+    product_id: int,
+    media_id: int,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
+    _lock_media_product(db, product_id, current_user)
+    target = db.get(models.ProductMedia, media_id)
+    if target is None or target.product_id != product_id or target.lifecycle != "Active":
+        raise HTTPException(status_code=404, detail="Ảnh không thuộc sản phẩm")
+    for media in _active_media(db, product_id):
+        media.is_cover = media.media_id == media_id
+    try:
+        db.commit()
+    except SQLAlchemyError:
+        db.rollback()
+        raise
+    db.refresh(target)
+    storage = get_media_storage()
+    return {
+        "status": "success",
+        "message": "Đã đặt ảnh đại diện.",
+        "data": _media_data(db, target, storage),
+    }
+
+
+@app.delete("/api/products/{product_id}/media/{media_id}")
+def delete_product_media(
+    product_id: int,
+    media_id: int,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+    storage: MediaStorage = Depends(get_media_storage),
+):
+    _lock_media_product(db, product_id, current_user)
+    target = db.get(models.ProductMedia, media_id)
+    if target is None or target.product_id != product_id or target.lifecycle != "Active":
+        raise HTTPException(status_code=404, detail="Ảnh không thuộc sản phẩm")
+    was_cover = target.is_cover
+    target.lifecycle = "PendingDeletion"
+    target.is_cover = False
+    remaining = [
+        media for media in _active_media(db, product_id)
+        if media.media_id != media_id
+    ]
+    remaining = sorted(remaining, key=lambda item: (item.sort_order, item.media_id))
+    for index, media in enumerate(remaining):
+        media.sort_order = -(index + 1)
+    db.flush()
+    for index, media in enumerate(remaining):
+        media.sort_order = index
+    if was_cover and remaining:
+        remaining.sort(key=lambda item: item.sort_order)
+        remaining[0].is_cover = True
+    try:
+        db.commit()
+    except SQLAlchemyError:
+        db.rollback()
+        raise
+
+    try:
+        storage.delete(target.object_key)
+        target.lifecycle = "Deleted"
+        db.commit()
+    except Exception:
+        db.rollback()
+    return {"status": "success", "message": "Đã xóa ảnh sản phẩm.", "data": None}
+
+
+@app.get("/api/media/local/{storage_key:path}")
+def read_local_product_media(
+    storage_key: str,
+    db: Session = Depends(get_db),
+):
+    storage = get_media_storage()
+    if not isinstance(storage, LocalFileMediaStorage):
+        raise HTTPException(status_code=404, detail="Local media storage không được cấu hình")
+    media = db.scalar(
+        select(models.ProductMedia).where(
+            models.ProductMedia.object_key == storage_key,
+            models.ProductMedia.lifecycle == "Active",
+        )
+    )
+    if media is None:
+        raise HTTPException(status_code=404, detail="Ảnh không tồn tại")
+    try:
+        return Response(
+            content=storage.read_bytes(storage_key),
+            media_type=media.content_type,
+            headers={"Cache-Control": "private, max-age=900"},
+        )
+    except (FileNotFoundError, ValueError):
+        raise HTTPException(status_code=404, detail="Ảnh không tồn tại")
+
+
 @app.get("/api/products/mine", response_model=schemas.ProductHistoryListEnvelope)
 def list_my_products(
     status: Optional[schemas.ProductStatus] = None,
@@ -1550,9 +1887,10 @@ def list_my_products(
         .offset((page - 1) * page_size)
         .limit(page_size)
     ).all()
+    storage = get_media_storage()
     return {
         "status": "success",
-        "data": rows,
+        "data": [_product_data(db, row, storage) for row in rows],
         "pagination": {
             "current_page": page,
             "page_size": page_size,
@@ -1577,7 +1915,7 @@ def get_product(product_id: int, db: Session = Depends(get_db)):
     )
     if product is None or product.status == "Hidden":
         raise HTTPException(status_code=404, detail="Sản phẩm không tồn tại")
-    return {"status": "success", "data": product}
+    return {"status": "success", "data": _product_data(db, product, get_media_storage())}
 
 
 @app.get("/api/users/{user_id}/reviews", response_model=schemas.ReviewListEnvelope)
@@ -1777,9 +2115,10 @@ def list_public_user_products(
         .offset((page - 1) * page_size)
         .limit(page_size)
     ).all()
+    storage = get_media_storage()
     return {
         "status": "success",
-        "data": rows,
+        "data": [_product_data(db, row, storage) for row in rows],
         "pagination": {
             "current_page": page,
             "page_size": page_size,
@@ -1819,7 +2158,7 @@ def update_product(
         setattr(product, field, value)
     db.commit()
     db.refresh(product)
-    return {"status": "success", "data": product}
+    return {"status": "success", "data": _product_data(db, product, get_media_storage())}
 
 
 # ==========================================================================
@@ -2283,6 +2622,27 @@ def _review_escalation_history(db: Session, report_id: int) -> list[dict]:
     ]
 
 
+def _review_release_history(db: Session, report_id: int) -> list[dict]:
+    releases = db.scalars(
+        select(models.ReviewReportRelease)
+        .where(models.ReviewReportRelease.report_id == report_id)
+        .order_by(
+            models.ReviewReportRelease.created_at.asc(),
+            models.ReviewReportRelease.release_id.asc(),
+        )
+    ).all()
+    return [
+        {
+            "release_id": release.release_id,
+            "report_id": release.report_id,
+            "actor_user_id": release.actor_user_id,
+            "reason": release.reason,
+            "created_at": release.created_at,
+        }
+        for release in releases
+    ]
+
+
 def _escalate_review_report(
     db: Session,
     report: models.ReviewReport,
@@ -2561,6 +2921,7 @@ def get_review_moderation_report(
             "actions": [
                 _review_moderation_action_data(action) for action in actions
             ],
+            "releases": _review_release_history(db, report_id),
         },
     }
 
@@ -2631,7 +2992,16 @@ def release_review_moderation_report(
     report.resolution_code = None
     report.resolution_note = None
     report.resolved_at = None
-    report.updated_at = models.utcnow()
+    occurred_at = models.utcnow()
+    report.updated_at = occurred_at
+    db.add(
+        models.ReviewReportRelease(
+            report_id=report.report_id,
+            actor_user_id=current_user.user_id,
+            reason=body.reason,
+            created_at=occurred_at,
+        )
+    )
     try:
         db.commit()
     except SQLAlchemyError:
@@ -2869,8 +3239,10 @@ def get_review_moderation_detail(
         )
     ).all()
     escalations = []
+    releases = []
     for report in reports:
         escalations.extend(_review_escalation_history(db, report.report_id))
+        releases.extend(_review_release_history(db, report.report_id))
     return {
         "status": "success",
         "data": {
@@ -2892,6 +3264,7 @@ def get_review_moderation_detail(
                 _review_moderation_action_data(action) for action in actions
             ],
             "escalations": escalations,
+            "releases": releases,
         },
     }
 

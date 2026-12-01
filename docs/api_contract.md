@@ -146,6 +146,28 @@ không lưu email/IP dạng thô. Counter nằm trong bảng dùng chung
 `RATE_LIMIT_BUCKETS` của database để áp dụng xuyên nhiều worker/instance.
 Request vượt hạn trả `429` và `Retry-After`.
 
+### Ảnh sản phẩm
+`POST /api/products/{product_id}/media` nhận multipart `file`; chỉ seller verified
+sở hữu sản phẩm Available, không bị held và không có giao dịch đang mở mới được
+tải ảnh. Tối đa 8 ảnh, 10 MiB mỗi file, JPEG/PNG/WebP, tối đa 8000 pixels theo
+chiều và 40 megapixels.
+
+`PATCH /api/products/{product_id}/media/order` nhận
+`{"media_ids":[...]}` chứa đủ và duy nhất mọi media active.
+`PATCH /api/products/{product_id}/media/{media_id}/cover` đặt một cover duy nhất.
+`DELETE /api/products/{product_id}/media/{media_id}` chuyển metadata sang
+`PendingDeletion` và chạy cleanup storage retry-safe.
+
+Product API responses include `media` metadata và URL truy cập ngắn hạn.
+Presigned URL không được lưu trong database.
+
+### Lịch sử trả báo cáo kiểm duyệt
+`POST /api/moderation/review-reports/{report_id}/release` vẫn yêu cầu
+`{"reason":"..."}` và chỉ người đang giữ assignment mới được release. Reason được
+trim và lưu cùng transaction transition trong lịch sử append-only
+`review_report_releases` / `REVIEW_REPORT_RELEASES`. Moderator report detail và
+admin review detail trả `releases`; public API không trả release reason.
+
 ### Trang cá nhân công khai — `GET /api/users/{user_id}/public-profile`
 Trả về `user_id`, họ tên, ngành học, ngày tham gia, điểm uy tín, số review và
 số giao dịch hoàn tất. Không trả email, MSSV hoặc dữ liệu xác thực.

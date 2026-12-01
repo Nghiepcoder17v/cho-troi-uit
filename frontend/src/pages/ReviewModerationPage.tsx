@@ -430,6 +430,10 @@ export function ReviewModerationPage({
                   <p>{reportDetail.review.comment || "Không có nội dung bình luận."}</p>
                   <small>Người đánh giá: {adminDetail?.reviewer.full_name ?? `#${reportDetail.review.reviewer_id}`} · Người được đánh giá: {adminDetail?.reviewee.full_name ?? `#${reportDetail.review.reviewee_id}`}</small>
                 </article>
+                {reportDetail.releases.length > 0 && <div className="moderation-audit">
+                  <h3>Lịch sử trả báo cáo</h3>
+                  {reportDetail.releases.map((release) => <p key={release.release_id}>Trả bởi #{release.actor_user_id} · {release.reason} · {new Date(release.created_at).toLocaleString("vi-VN")}</p>)}
+                </div>}
                 {adminDetail && <div className="moderation-audit">
                   <h3>Trạng thái hiển thị: {adminDetail.moderation.status === "Hidden" ? "Đã ẩn" : "Đang hiển thị"}</h3>
                   <h3>Báo cáo liên quan</h3>
@@ -441,6 +445,10 @@ export function ReviewModerationPage({
                   {adminDetail.actions.length > 0 && <>
                     <h3>Lịch sử thao tác quản trị</h3>
                     {adminDetail.actions.map((action) => <p key={action.moderation_action_id}>{action.action_type === "Hide" ? "Đã ẩn" : "Đã khôi phục"} bởi #{action.administrator_id} · {action.reason} · {new Date(action.created_at).toLocaleString("vi-VN")}</p>)}
+                  </>}
+                  {adminDetail.releases.length > 0 && <>
+                    <h3>Lịch sử trả báo cáo</h3>
+                    {adminDetail.releases.map((release) => <p key={release.release_id}>Trả bởi #{release.actor_user_id} · {release.reason} · {new Date(release.created_at).toLocaleString("vi-VN")}</p>)}
                   </>}
                 </div>}
                 {actionError && <p className="form-error" role="alert">{actionError}</p>}
@@ -458,7 +466,7 @@ export function ReviewModerationPage({
                 {pendingAction && <form className="moderation-action-form" onSubmit={(event) => void submitAction(event)}>
                   <h3>{actionTitle[pendingAction]}</h3>
                   <label htmlFor="moderation-action-reason">{pendingAction === "release"
-                    ? <>Lý do trả về hàng đợi <span>(API bắt buộc; không lưu trong lịch sử)</span></>
+                    ? <>Lý do trả về hàng đợi <span>(bắt buộc; lưu trong lịch sử kiểm toán)</span></>
                     : <>Lý do <span>(bắt buộc)</span></>}</label>
                   <textarea id="moderation-action-reason" value={actionReason} onChange={(event) => setActionReason(event.target.value.slice(0, 1000))} maxLength={1000} rows={3} required />
                   {pendingAction === "hide" && isUnresolved(reportDetail.status) && <>

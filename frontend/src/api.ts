@@ -10,6 +10,7 @@ import type {
   ProductSort,
   Pagination,
   Product,
+  ProductMedia,
   ProductUpdatePayload,
   PublicProfile,
   Review,
@@ -40,11 +41,12 @@ export class ApiError extends Error {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const multipart = init?.body instanceof FormData;
   const response = await fetch(`${API_URL}${path}`, {
     ...init,
     credentials: "include",
     headers: {
-      "Content-Type": "application/json",
+      ...(multipart ? {} : { "Content-Type": "application/json" }),
       ...init?.headers,
     },
   });
@@ -358,6 +360,46 @@ export async function updateProduct(
     method: "PATCH",
     body: JSON.stringify(body),
   })).data;
+}
+
+export async function uploadProductMedia(
+  productId: number,
+  file: File,
+): Promise<ProductMedia> {
+  const form = new FormData();
+  form.append("file", file);
+  return (await request<Envelope<ProductMedia>>(`/api/products/${productId}/media`, {
+    method: "POST",
+    body: form,
+  })).data;
+}
+
+export async function reorderProductMedia(
+  productId: number,
+  mediaIds: number[],
+): Promise<void> {
+  await request(`/api/products/${productId}/media/order`, {
+    method: "PATCH",
+    body: JSON.stringify({ media_ids: mediaIds }),
+  });
+}
+
+export async function setProductMediaCover(
+  productId: number,
+  mediaId: number,
+): Promise<ProductMedia> {
+  return (await request<Envelope<ProductMedia>>(`/api/products/${productId}/media/${mediaId}/cover`, {
+    method: "PATCH",
+  })).data;
+}
+
+export async function deleteProductMedia(
+  productId: number,
+  mediaId: number,
+): Promise<void> {
+  await request(`/api/products/${productId}/media/${mediaId}`, {
+    method: "DELETE",
+  });
 }
 
 export async function getPublicProfile(userId: number): Promise<PublicProfile> {
