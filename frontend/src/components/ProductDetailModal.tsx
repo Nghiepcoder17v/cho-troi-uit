@@ -9,6 +9,7 @@ import { ProductMediaGallery } from "./ProductMediaGallery";
 
 type ProductDetailModalProps = {
   product: Product;
+  currentUserId: number | null;
   onClose: () => void;
   isFavorite: boolean;
   favoriteBusy: boolean;
@@ -18,7 +19,7 @@ type ProductDetailModalProps = {
 };
 
 export function ProductDetailModal({
-  product, isFavorite, favoriteBusy, onToggleFavorite, onClose, onAdd, onViewSeller,
+  product, currentUserId, isFavorite, favoriteBusy, onToggleFavorite, onClose, onAdd, onViewSeller,
 }: ProductDetailModalProps) {
   const dialogRef = useRef<HTMLElement>(null);
   const [reputation, setReputation] = useState<SellerReputation | null>(null);
@@ -83,7 +84,7 @@ export function ProductDetailModal({
               {reputation?.score == null ? "Chưa có điểm" : `${reputation.score.toFixed(1)}/5`}
             </strong>
           </div>
-          {loading ? <Skeleton label="Đang tải đánh giá của người bán" /> : <ReviewList reviews={reviews} emptyText="Người bán chưa nhận được đánh giá nào." />}
+          {loading ? <Skeleton label="Đang tải đánh giá của người bán" /> : <ReviewList reviews={reviews} emptyText="Người bán chưa nhận được đánh giá nào." currentUserId={currentUserId} />}
         </section>
         <button className="dark-button submit-button" onClick={onAdd} disabled={product.status !== "Available"}>
           {product.status === "Available" ? "Thêm vào giỏ hàng ↗" : product.status === "Reserved" ? "Đang được giữ chỗ" : "Sản phẩm đã bán"}

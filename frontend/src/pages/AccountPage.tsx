@@ -29,6 +29,10 @@ export function AccountView({
   const [section, setSection] = useState<AccountSection>("overview");
   const [reputation, setReputation] = useState<SellerReputation | null>(null);
   const [receivedReviews, setReceivedReviews] = useState<Review[]>([]);
+  const [myReports, setMyReports] = useState<ReviewReport[]>([]);
+  const [reportsLoading, setReportsLoading] = useState(false);
+  const [reportsError, setReportsError] = useState("");
+  const [reportsRefreshKey, setReportsRefreshKey] = useState(0);
   const completedPurchases = purchases.filter((item) => item.status === "Completed");
   const completedSales = sales.filter((item) => item.status === "Completed");
   const spent = completedPurchases.reduce((sum, item) => sum + item.amount, 0);
@@ -49,6 +53,21 @@ export function AccountView({
     });
     return () => { active = false; };
   }, [user.user_id, purchases, sales]);
+
+  useEffect(() => {
+    if (section !== "reports") return;
+    let active = true;
+    setReportsLoading(true);
+    setReportsError("");
+    getMyReviewReports().then((reports) => {
+      if (active) setMyReports([...reports].sort((a, b) => Date.parse(b.submitted_at) - Date.parse(a.submitted_at)));
+    }).catch((reason) => {
+      if (active) setReportsError(reason instanceof Error ? reason.message : "Không thể tải báo cáo của bạn.");
+    }).finally(() => {
+      if (active) setReportsLoading(false);
+    });
+    return () => { active = false; };
+  }, [section, reportsRefreshKey]);
 
   return <main className="account-page account-center-page">
     <div className="account-center-shell">
@@ -115,7 +134,7 @@ export function AccountView({
           </div>
           <section className="account-card account-received-reviews">
             <div className="section-heading"><div><p className="eyebrow">Danh tiếng</p><h2>Đánh giá tôi nhận được</h2></div><span className="result-count">{receivedReviews.length}</span></div>
-            <ReviewList reviews={receivedReviews.slice(0, 4)} emptyText="Bạn chưa nhận được đánh giá nào." />
+            <ReviewList reviews={receivedReviews.slice(0, 4)} emptyText="Bạn chưa nhận được đánh giá nào." currentUserId={user.user_id} />
             {reputation && <div className="rating-distribution" aria-label="Phân phối số lượt đánh giá">
               {[5, 4, 3, 2, 1].map((rating) => <div className="rating-row" key={rating}>
                 <span>{rating} ★</span><span className="rating-track"><i style={{ width: (reputation.review_count ? (reputation.rating_distribution[String(rating) as keyof typeof reputation.rating_distribution] / reputation.review_count) * 100 : 0) + "%" }} /></span>
@@ -167,21 +186,44 @@ export function AccountView({
         {section === "purchases" && <OrderListPanel title="Đơn mua" items={purchases} role="buyer" onAction={onAction} onReviewSaved={onReviewSaved} />}
         {section === "sales" && <OrderListPanel title="Đơn bán" items={sales} role="seller" onAction={onAction} onReviewSaved={onReviewSaved} />}
         {section === "cart" && <CartPanel cart={cart} onRemove={onRemoveCart} onCheckout={onCheckout} onBrowse={() => setSection("overview")} />}
+        {section === "reports" && <section className="account-section-content">
+          <section className="account-card">
+            <div className="section-heading">
+              <div><p className="eyebrow">AN TOÀN CỘNG ĐỒNG</p><h2>Báo cáo đánh giá của bạn</h2></div>
+              <button type="button" className="outline-button" onClick={() => setSection("overview")}>Quay lại</button>
+            </div>
+            <p className="muted">Báo cáo được sắp xếp từ mới nhất. Trạng thái sẽ cập nhật khi đội ngũ kiểm duyệt xử lý.</p>
+            {reportsError && <p className="form-error" role="alert">{reportsError}</p>}
+            {reportsLoading ? <p className="muted" role="status">Đang tải báo cáo…</p>
+              : reportsError ? <button type="button" className="outline-button" onClick={() => setReportsRefreshKey((key) => key + 1)}>Thử lại</button>
+                : myReports.length ? <div className="review-report-history">
+                  {myReports.map((report) => <article className="review-report-history-item" key={report.report_id}>
+                    <div className="review-report-history-heading">
+                      <strong>Báo cáo đánh giá #{report.review_id}</strong>
+                      <span className={`review-report-status status-${report.status.toLowerCase()}`}>{reportStatusLabel[report.status]}</span>
+                    </div>
+                    <small>{reportReasonLabel[report.reason_code] ?? report.reason_code} · Gửi {new Date(report.submitted_at).toLocaleString("vi-VN")}</small>
+                    {report.description && <p>{report.description}</p>}
+                    {report.resolution_code && <small>Mã kết quả: {report.resolution_code}</small>}
+                  </article>)}
+                </div> : <div className="empty-state">Bạn chưa gửi báo cáo đánh giá nào.</div>}
+          </section>
+        </section>}
         {section === "settings" && <AccountSettings theme={theme} onToggleTheme={onToggleTheme} onSignOut={onSignOut} />}
       </section>
     </div>
   </main>;
 }
 import { useEffect, useState } from "react";
-import { getSellerReputation, getUserReviews } from "../api";
-import type { FavoriteItem, OrderAction, Product, Review, SellerReputation, TransactionHistory, User } from "../types";
+import { getMyReviewReports, getSellerReputation, getUserReviews } from "../api";
+import type { FavoriteItem, OrderAction, Product, Review, ReviewReport, ReviewReportStatus, SellerReputation, TransactionHistory, User } from "../types";
 import { money } from "../utils/format";
 import { AccountSettings, CartPanel } from "../components/account/AccountExtras";
 import { OrderSummary, ProductManagement, ProfileEditor } from "../components/account/AccountManagement";
 import { OrderListPanel } from "../components/account/OrderPanels";
 import { ReviewList } from "../components/ReviewList";
 
-type AccountSection = "overview" | "profile" | "listings" | "favorites" | "purchases" | "sales" | "cart" | "settings";
+type AccountSection = "overview" | "profile" | "listings" | "favorites" | "purchases" | "sales" | "cart" | "reports" | "settings";
 
 const accountNavigation: { id: AccountSection; label: string; icon: string; description: string }[] = [
   { id: "overview", label: "Tổng quan", icon: "⌂", description: "Hoạt động và thống kê tài khoản" },
@@ -191,6 +233,23 @@ const accountNavigation: { id: AccountSection; label: string; icon: string; desc
   { id: "purchases", label: "Đơn mua", icon: "↓", description: "Theo dõi các yêu cầu mua" },
   { id: "sales", label: "Đơn bán", icon: "↑", description: "Xử lý các yêu cầu từ người mua" },
   { id: "cart", label: "Giỏ hàng", icon: "▣", description: "Sản phẩm bạn đang quan tâm" },
+  { id: "reports", label: "Báo cáo của tôi", icon: "⚑", description: "Theo dõi trạng thái báo cáo đánh giá" },
   { id: "settings", label: "Cài đặt", icon: "⚙", description: "Giao diện và bảo mật tài khoản" },
 ];
+
+const reportStatusLabel: Record<ReviewReportStatus, string> = {
+  Submitted: "Đã gửi",
+  InReview: "Đang xem xét",
+  Escalated: "Đã chuyển cấp",
+  Dismissed: "Đã đóng",
+  Actioned: "Đã xử lý",
+};
+
+const reportReasonLabel: Record<string, string> = {
+  SPAM: "Spam hoặc quảng cáo",
+  HARASSMENT: "Quấy rối hoặc công kích cá nhân",
+  MISINFORMATION: "Thông tin sai lệch",
+  INAPPROPRIATE_CONTENT: "Nội dung không phù hợp",
+  OTHER: "Lý do khác",
+};
 

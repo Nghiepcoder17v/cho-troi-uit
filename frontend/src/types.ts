@@ -32,7 +32,132 @@ export interface Review extends ReviewMine {
   reviewer_id: number;
   reviewee_id: number;
   reviewer: Seller;
+  direction: "received" | "sent";
+  counterparty: Seller;
   product_title: string;
+}
+
+export type ReviewReportStatus =
+  | "Submitted"
+  | "InReview"
+  | "Escalated"
+  | "Dismissed"
+  | "Actioned";
+
+export interface ReviewReportCreate {
+  reason_code: string;
+  description?: string | null;
+}
+
+export interface ReviewReport {
+  report_id: number;
+  review_id: number;
+  reason_code: string;
+  description: string | null;
+  status: ReviewReportStatus;
+  submitted_at: string;
+  updated_at: string;
+  resolved_at: string | null;
+  resolution_code: string | null;
+}
+
+export interface ReviewModerationQueueItem {
+  report_id: number;
+  review_id: number;
+  reason_code: string;
+  description: string | null;
+  status: ReviewReportStatus;
+  submitted_at: string;
+  updated_at: string;
+  assigned_moderator_user_id: number | null;
+  assigned_moderator_name: string | null;
+  review_started_at: string | null;
+  resolved_at: string | null;
+  resolution_code: string | null;
+}
+
+export interface ReviewModerationAction {
+  moderation_action_id: number;
+  report_id: number | null;
+  administrator_id: number;
+  action_type: "Hide" | "Restore";
+  reason: string;
+  created_at: string;
+}
+
+export interface ReviewEscalation {
+  escalation_id: number;
+  report_id: number;
+  actor_user_id: number | null;
+  reason: string | null;
+  created_at: string | null;
+  is_legacy: boolean;
+}
+
+export interface ReviewModerationReportDetail extends ReviewModerationQueueItem {
+  review: {
+    review_id: number;
+    transaction_id: number;
+    reviewer_id: number;
+    reviewee_id: number;
+    rating: number;
+    comment: string | null;
+    created_at: string;
+    updated_at: string;
+  };
+  transaction: {
+    transaction_id: number;
+    product_id: number;
+    buyer_id: number;
+    status: TransactionStatus;
+    amount: number;
+  };
+  moderation: { status: "Visible" | "Hidden" };
+  actions: ReviewModerationAction[];
+}
+
+export interface ReviewModerationDetail {
+  review: ReviewModerationReportDetail["review"];
+  reviewer: Seller;
+  reviewee: Seller;
+  transaction: ReviewModerationReportDetail["transaction"];
+  moderation: { status: "Visible" | "Hidden" };
+  reports: ReviewModerationQueueItem[];
+  actions: ReviewModerationAction[];
+  escalations: ReviewEscalation[];
+}
+
+export interface ReviewReportEnvelope {
+  status: string;
+  message: string;
+  data: ReviewReport;
+}
+
+export interface ReviewReportListEnvelope {
+  status: string;
+  data: ReviewReport[];
+}
+
+export interface ReviewModerationQueueEnvelope {
+  status: string;
+  data: ReviewModerationQueueItem[];
+  pagination: Pagination;
+}
+
+export interface ReviewModerationReportEnvelope {
+  status: string;
+  message: string;
+  data: ReviewModerationReportDetail;
+}
+
+export interface ReviewModerationDetailEnvelope {
+  status: string;
+  data: ReviewModerationDetail;
+}
+
+export interface ReviewModerationMessageEnvelope {
+  status: string;
+  message: string;
 }
 
 export interface ProductMedia {
@@ -117,7 +242,7 @@ export interface TransactionHistory {
   seller_confirmed_at: string | null;
   product_title: string;
   buyer: Seller;
-  seller: Seller;
+  seller: Seller | null;
   my_review: ReviewMine | null;
   events: TransactionEvent[];
 }

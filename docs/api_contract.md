@@ -258,3 +258,101 @@ The server derives the reporter from the authenticated session. Clients cannot s
 A reporter may have one open (Submitted) report per product and may create at most five reports in a rolling 24-hour window. The response contains a receipt and Submitted state only. It does not reveal the reporter identity or description, and submission does not hide the product, notify the seller, create a transaction or apply a sanction.
 
 DB-6B does not expose a report-list endpoint, moderator queue, moderation decision API, account report, attachment upload, role provisioning, account suspension or appeals. Report and decision retention duration remains a separate policy decision.
+
+## Review reports and moderation (DB-6C)
+
+Review reporting is separate from product reporting. Review moderation endpoints
+use the authenticated student cookie; report ownership and moderator assignment
+are always derived by the server.
+
+### Submit and track a review report
+
+- `POST /api/reviews/{review_id}/reports` 🔒 accepts `reason_code` (non-empty,
+  at most 32 characters) and optional plain-text `description` (at most 500
+  characters). The server rejects a missing review (`404`), a report of one's
+  own review (`400`), an already-hidden review (`409`), and a duplicate active
+  report by the same user (`409`). `reason_code` is a string, not a server-side
+  enum; the UI's choices are presets. Both text fields are trimmed and blank
+  descriptions become `null`. A successful `201` response is
+  `{status, message, data}` where `data` contains `report_id`, `review_id`,
+  `reason_code`, `description`, `status`, `submitted_at`, `updated_at`,
+  `resolved_at`, and `resolution_code`.
+- `GET /api/reviews/reports/mine` 🔒 returns only the current user's reports,
+  newest first, with status, submission/update/resolution timestamps, and
+  resolution code. Its `data` is a list of the same report fields; it does not
+  include reporter identity, moderator assignment, or resolution notes.
+
+Report statuses are `Submitted`, `InReview`, `Escalated`, `Dismissed`, and
+`Actioned`. Active statuses are `Submitted`, `InReview`, and `Escalated`.
+
+### Moderator queue and decisions
+
+The following endpoints require `MODERATOR` or `ADMIN`:
+
+- `GET /api/moderation/review-reports` accepts optional `status`, `page` (default
+  1, minimum 1), and `page_size` (default 20, range 1–100). `status` must be
+  one of the report statuses above. Without `status`, it returns only active
+  reports; with a status it filters exactly that status. The
+  `{status, data, pagination}` envelope contains queue entries with
+  `report_id`, `review_id`, `reason_code`, `description`, `status`,
+  `submitted_at`, `updated_at`, `assigned_moderator_user_id`,
+  `assigned_moderator_name`, `review_started_at`, `resolved_at`, and
+  `resolution_code`. Pagination contains `current_page`, `page_size`,
+  `total_items`, and `total_pages`.
+- `GET /api/moderation/review-reports/{report_id}` returns report details,
+  review and transaction context, moderation visibility, and action history in
+  `{status, message, data}`. `data` extends the queue report with `review`
+  (`review_id`, `transaction_id`, `reviewer_id`, `reviewee_id`, `rating`,
+  `comment`, `created_at`, `updated_at`), `transaction` (`transaction_id`,
+  `product_id`, `buyer_id`, `status`, `amount`), `moderation.status`
+  (`Visible` or `Hidden`), and `actions` (moderation action ID, optional report
+  ID, administrator ID, action type, reason, and timestamp). Reporter identity
+  and resolution notes are not returned.
+- `POST /api/moderation/review-reports/{report_id}/claim` has no request body.
+  It claims an unassigned `Submitted` report. An `ADMIN` may also claim an
+  unassigned `Escalated` report. Repeating the request for an `InReview` report
+  already assigned to the caller returns its detail; another moderator receives
+  `409`. The response uses the report-detail envelope.
+- `POST /api/moderation/review-reports/{report_id}/release` accepts a required
+  trimmed `reason` (1–1000 characters) and returns the caller's assigned
+  `InReview` report to `Submitted`, clearing assignment and resolution fields.
+  The endpoint currently validates but does not persist the release reason or
+  create a release audit event. It returns the report-detail envelope.
+- `POST /api/moderation/review-reports/{report_id}/decision` accepts `decision`
+  (`Dismiss` or `Escalate`) and required trimmed `reason` (1–1000 characters).
+  Only the assigned moderator may decide an `InReview` report; other statuses
+  or assignments are rejected. Dismissal resolves it as `Dismissed` and stores
+  the reason as the resolution note. Escalation stores an escalation event
+  (actor, reason, timestamp), clears assignment, and changes the report to
+  `Escalated`. It returns the report-detail envelope.
+
+### Administrator review visibility controls
+
+These endpoints require `ADMIN`:
+
+- `GET /api/moderation/reviews/{review_id}` returns review context, both parties,
+  related reports, moderation actions, and escalation history in
+  `{status, data}`. `data` contains the review and transaction fields described
+  above; `reviewer` and `reviewee` contain only `user_id` and `full_name`;
+  `moderation` contains `status`; `reports` contains queue report fields;
+  `actions` contains action IDs, optional report ID, administrator ID, action
+  type, reason and timestamp; `escalations` contains escalation ID, report ID,
+  optional actor ID/reason/timestamp, and `is_legacy`. Legacy escalation rows
+  may have `null` actor and timestamp.
+- `POST /api/moderation/reviews/{review_id}/hide` accepts a required `reason`
+  (trimmed, 1–1000 characters), optional positive `report_id`, and optional
+  `internal_note` (maximum 1000 characters). A supplied report must
+  belong to the review and still be active; it is then resolved as `Actioned`.
+  `reason` is stored in moderation state and the append-only action history.
+  `internal_note` is stored as the report resolution note only when an active
+  `report_id` is supplied; without it the note is ignored. The response is
+  `{status, message}`.
+- `POST /api/moderation/reviews/{review_id}/restore` accepts a required
+  trimmed `reason` (1–1000 characters). Restore is rejected while any related
+  report remains active. The reason is stored in moderation state and the
+  append-only action history; the response is `{status, message}`.
+
+Hide and restore operations write moderation action history. Hiding a review
+does not delete the review record; public review history excludes hidden
+reviews. These endpoints do not alter product-report behavior or provide user
+account suspension.

@@ -14,6 +14,15 @@ import type {
   PublicProfile,
   Review,
   ReviewMine,
+  ReviewModerationDetailEnvelope,
+  ReviewModerationMessageEnvelope,
+  ReviewModerationQueueEnvelope,
+  ReviewModerationReportEnvelope,
+  ReviewReport,
+  ReviewReportCreate,
+  ReviewReportEnvelope,
+  ReviewReportListEnvelope,
+  ReviewReportStatus,
   SellerReputation,
   TransactionHistory,
   User,
@@ -22,6 +31,13 @@ import type {
 const API_URL = import.meta.env.VITE_API_URL ?? "http://localhost:8000";
 
 type Envelope<T> = { status: string; data: T; message?: string; pagination?: Pagination };
+
+export class ApiError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`${API_URL}${path}`, {
@@ -32,8 +48,15 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       ...init?.headers,
     },
   });
-  const payload = (await response.json().catch(() => ({}))) as { detail?: string };
-  if (!response.ok) throw new Error(payload.detail ?? "Không thể kết nối đến máy chủ");
+  const payload = (await response.json().catch(() => ({}))) as { detail?: unknown };
+  if (!response.ok) {
+    const detail = typeof payload.detail === "string"
+      ? payload.detail
+      : response.status === 422
+        ? "Dữ liệu gửi lên chưa hợp lệ."
+        : "Không thể kết nối đến máy chủ";
+    throw new ApiError(detail, response.status);
+  }
   return payload as T;
 }
 
@@ -191,6 +214,100 @@ export async function updateReview(
   })).data;
 }
 
+export async function submitReviewReport(
+  reviewId: number,
+  body: ReviewReportCreate,
+): Promise<ReviewReport> {
+  return (await request<ReviewReportEnvelope>(`/api/reviews/${reviewId}/reports`, {
+    method: "POST",
+    body: JSON.stringify(body),
+  })).data;
+}
+
+export async function getMyReviewReports(): Promise<ReviewReport[]> {
+  return (await request<ReviewReportListEnvelope>("/api/reviews/reports/mine")).data;
+}
+
+export async function getReviewModerationQueue(params: {
+  status?: ReviewReportStatus;
+  page?: number;
+  page_size?: number;
+} = {}): Promise<ReviewModerationQueueEnvelope> {
+  const query = new URLSearchParams({
+    page: String(params.page ?? 1),
+    page_size: String(params.page_size ?? 20),
+  });
+  if (params.status) query.set("status", params.status);
+  return request<ReviewModerationQueueEnvelope>(`/api/moderation/review-reports?${query}`);
+}
+
+export async function getReviewModerationReport(
+  reportId: number,
+): Promise<ReviewModerationReportEnvelope> {
+  return request<ReviewModerationReportEnvelope>(
+    `/api/moderation/review-reports/${reportId}`,
+  );
+}
+
+export async function claimReviewModerationReport(
+  reportId: number,
+): Promise<ReviewModerationReportEnvelope> {
+  return request<ReviewModerationReportEnvelope>(
+    `/api/moderation/review-reports/${reportId}/claim`,
+    { method: "POST" },
+  );
+}
+
+export async function releaseReviewModerationReport(
+  reportId: number,
+  reason: string,
+): Promise<ReviewModerationReportEnvelope> {
+  return request<ReviewModerationReportEnvelope>(
+    `/api/moderation/review-reports/${reportId}/release`,
+    { method: "POST", body: JSON.stringify({ reason }) },
+  );
+}
+
+export type ReviewModerationDecision = "Dismiss" | "Escalate";
+
+export async function decideReviewModerationReport(
+  reportId: number,
+  decision: ReviewModerationDecision,
+  reason: string,
+): Promise<ReviewModerationReportEnvelope> {
+  return request<ReviewModerationReportEnvelope>(
+    `/api/moderation/review-reports/${reportId}/decision`,
+    { method: "POST", body: JSON.stringify({ decision, reason }) },
+  );
+}
+
+export async function getAdminReviewModerationDetail(
+  reviewId: number,
+): Promise<ReviewModerationDetailEnvelope> {
+  return request<ReviewModerationDetailEnvelope>(
+    `/api/moderation/reviews/${reviewId}`,
+  );
+}
+
+export async function hideReview(
+  reviewId: number,
+  body: { reason: string; report_id?: number | null; internal_note?: string | null },
+): Promise<ReviewModerationMessageEnvelope> {
+  return request<ReviewModerationMessageEnvelope>(
+    `/api/moderation/reviews/${reviewId}/hide`,
+    { method: "POST", body: JSON.stringify(body) },
+  );
+}
+
+export async function restoreReview(
+  reviewId: number,
+  reason: string,
+): Promise<ReviewModerationMessageEnvelope> {
+  return request<ReviewModerationMessageEnvelope>(
+    `/api/moderation/reviews/${reviewId}/restore`,
+    { method: "POST", body: JSON.stringify({ reason }) },
+  );
+}
 
 export async function updateMyProfile(body: {
   full_name?: string;
