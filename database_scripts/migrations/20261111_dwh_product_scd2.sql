@@ -38,6 +38,7 @@ IF NOT EXISTS (SELECT 1 FROM sys.check_constraints
 
 -- The old schema enforced one row per product_id. Replace that rule with one current row per product.
 DECLARE @constraint_name SYSNAME;
+DECLARE @sql NVARCHAR(MAX);
 SELECT TOP (1) @constraint_name = kc.name
 FROM sys.key_constraints AS kc
 JOIN sys.index_columns AS ic
@@ -52,7 +53,10 @@ WHERE kc.parent_object_id = OBJECT_ID(N'dbo.dim_product')
        WHERE all_ic.object_id = ic.object_id AND all_ic.index_id = ic.index_id
          AND all_ic.key_ordinal > 0) = 1;
 IF @constraint_name IS NOT NULL
-    EXEC(N'ALTER TABLE dbo.dim_product DROP CONSTRAINT ' + QUOTENAME(@constraint_name));
+BEGIN
+    SET @sql = N'ALTER TABLE dbo.dim_product DROP CONSTRAINT ' + QUOTENAME(@constraint_name);
+    EXEC sys.sp_executesql @sql;
+END;
 
 DECLARE @index_name SYSNAME;
 SELECT TOP (1) @index_name = i.name
@@ -67,7 +71,10 @@ WHERE i.object_id = OBJECT_ID(N'dbo.dim_product')
        WHERE all_ic.object_id = ic.object_id AND all_ic.index_id = ic.index_id
          AND all_ic.key_ordinal > 0) = 1;
 IF @index_name IS NOT NULL
-    EXEC(N'DROP INDEX ' + QUOTENAME(@index_name) + N' ON dbo.dim_product');
+BEGIN
+    SET @sql = N'DROP INDEX ' + QUOTENAME(@index_name) + N' ON dbo.dim_product';
+    EXEC sys.sp_executesql @sql;
+END;
 
 IF NOT EXISTS (SELECT 1 FROM sys.indexes
                WHERE object_id = OBJECT_ID(N'dbo.dim_product')
