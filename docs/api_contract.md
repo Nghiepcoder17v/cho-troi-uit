@@ -13,9 +13,10 @@ Tài liệu này quy định các cổng giao tiếp giữa Frontend và Backend
 |----|---------|
 | 400 | Vi phạm quy tắc nghiệp vụ (tự mua hàng của mình, giá đề nghị > giá niêm yết...) |
 | 401 | Thiếu / sai / hết hạn token, hoặc sai email/mật khẩu |
-| 403 | Người dùng không có quyền thực hiện hành động (ví dụ không tham gia giao dịch, sửa review của người khác) |
+| 403 | Không đủ quyền; `EMAIL_NOT_VERIFIED` khi tài khoản chưa xác minh |
 | 404 | Không tìm thấy (sản phẩm, danh mục, người dùng, review). Sản phẩm `Hidden` cũng trả 404 |
 | 409 | Xung đột (email/MSSV đã đăng ký; sản phẩm đã bán) |
+| 429 | Rate limit theo IP và/hoặc tài khoản; có `Retry-After` |
 | 422 | Dữ liệu gửi lên không hợp lệ |
 
 ---
@@ -24,6 +25,9 @@ Tài liệu này quy định các cổng giao tiếp giữa Frontend và Backend
 
 ### Đăng ký — `POST /api/auth/register`
 Chỉ nhận email `@gm.uit.edu.vn`; MSSV (8 chữ số) phải trùng phần trước `@`; mật khẩu 8–72 byte.
+Email được chuẩn hóa chữ thường trước khi lưu. Tài khoản mới luôn bắt đầu
+`email_verified: false`; backend gửi liên kết xác minh có thời hạn, dùng một lần.
+Response không chứa verification token. Không thể dùng marketplace trước khi xác minh.
 ```json
 {
   "email": "25520001@gm.uit.edu.vn",
@@ -33,13 +37,16 @@ Chỉ nhận email `@gm.uit.edu.vn`; MSSV (8 chữ số) phải trùng phần tr
   "password": "Matkhau123"
 }
 ```
-**201 Created**
+**201 Created** (có `email_verified: false`)
 ```json
 { "status": "success", "message": "Đăng ký thành công",
   "data": { "user_id": 1, "student_id": "25520001", "email": "25520001@gm.uit.edu.vn",
-            "full_name": "Hà Văn Nghiệp", "major": "Hệ thống thông tin", "created_at": "2026-11-08T12:00:00" } }
+            "full_name": "Hà Văn Nghiệp", "major": "Hệ thống thông tin", "email_verified": false,
+            "created_at": "2026-11-08T12:00:00" } }
 ```
-Lỗi: `409` (email/MSSV đã tồn tại), `422` (sai định dạng).
+Lỗi: `409` (email/MSSV đã tồn tại), `422` (sai định dạng), `429` (rate limit),
+`503` nếu gửi email thất bại. Khi `503`, tài khoản và token hash đã được lưu;
+đăng nhập để yêu cầu gửi lại email. Token thô chỉ được gửi qua email.
 
 ### Đăng nhập — `POST /api/auth/login`
 ```json
@@ -50,15 +57,48 @@ Lỗi: `409` (email/MSSV đã tồn tại), `422` (sai định dạng).
 { "status": "success", "data": { "user_id": 1, "major": "Hệ thống thông tin" } }
 ```
 Đồng thời trả `Set-Cookie: access_token=...; HttpOnly; Secure; SameSite=Lax; Path=/`.
-Lỗi: `401` (sai email hoặc mật khẩu — cùng một thông báo cho cả hai).
+Tài khoản chưa xác minh nhận `403 {"detail":"EMAIL_NOT_VERIFIED"}` cùng một
+cookie giới hạn chỉ dùng cho resend verification, cập nhật email hoặc logout;
+các API marketplace trả `403` cho đến khi xác minh. Sai email/mật khẩu trả
+`401` với cùng một thông báo. Rate limit trả `429`.
+
+### Xác minh email — `POST /api/auth/verify-email`
+```json
+{ "token": "<token nhận trong email>" }
+```
+Token là ngẫu nhiên mật mã, chỉ hash được lưu, hết hạn theo cấu hình và chỉ
+dùng một lần. Thành công trả `{ "status": "success", "message": "..." }`.
+Token sai, hết hạn, đã dùng hoặc bị vô hiệu hóa trả `400` với detail
+`EMAIL_VERIFICATION_INVALID_OR_EXPIRED`; email đã được tài khoản khác sử dụng
+trả `409 EMAIL_ALREADY_IN_USE`. Rate limit trả `429` và `Retry-After`.
+
+### Gửi lại email xác minh — `POST /api/auth/resend-verification` 🔒
+Yêu cầu cookie phiên còn hợp lệ; account chưa xác minh có thể đăng nhập để
+nhận cookie giới hạn. Không nhận email/user ID từ request, tránh dò tài khoản.
+Trả `202` với thông báo chung; cooldown và rate limit được áp dụng. Verification
+token không bao giờ có trong API response.
+
+### Yêu cầu đổi email — `POST /api/users/me/request-email-change` 🔒
+Body yêu cầu mật khẩu hiện tại và email mới thuộc `@gm.uit.edu.vn`,
+với phần trước `@` trùng MSSV của tài khoản:
+```json
+{ "current_password": "MatkhauCu123", "new_email": "25520001@gm.uit.edu.vn" }
+```
+Địa chỉ email hiện tại được giữ nguyên cho tới khi email mới được xác minh.
+Yêu cầu email khác MSSV bị từ chối `400`. Yêu cầu này thu hồi các phiên hiện
+tại và gửi token tới email mới. Tài khoản chưa xác minh cũng có thể dùng cookie
+giới hạn sau khi đăng nhập và xác thực mật khẩu hiện tại.
 
 ### Đăng xuất — `POST /api/auth/logout`
 Xóa cookie phiên bằng `Set-Cookie` hết hạn. Khi gửi từ trình duyệt, request phải
 có `Origin` nằm trong `CORS_ORIGINS`; cookie được gửi tự động cùng request.
+Logout tăng `session_version` trong database, lập tức thu hồi mọi JWT của tài
+khoản trên mọi thiết bị/worker; xóa cookie phía trình duyệt không thay thế bước
+thu hồi phía server. JWT cũ hoặc thiếu claim phiên bị từ chối.
 
 ### Thông tin tài khoản — `GET /api/users/me` 🔒
 Trả về thông tin tài khoản hiện tại, gồm email và MSSV; endpoint này yêu cầu
-cookie phiên hợp lệ.
+cookie phiên hợp lệ và email đã xác minh. Response có `email_verified`.
 
 ### Cập nhật hồ sơ cá nhân — `PATCH /api/users/me` 🔒
 Chỉ cập nhật `full_name` và `major`; email và MSSV không thể thay đổi qua endpoint
@@ -94,7 +134,17 @@ tối đa 72 byte UTF-8.
 ```json
 { "current_password": "MatkhauCu123", "new_password": "MatkhauMoi123" }
 ```
-Lỗi `400` nếu mật khẩu hiện tại không chính xác; `422` nếu dữ liệu mới không hợp lệ.
+Sau khi đổi thành công, `session_version` tăng, mọi JWT cũ bị thu hồi và cookie
+hiện tại bị xóa; người dùng phải đăng nhập lại. Lỗi `400` nếu mật khẩu hiện tại
+không chính xác; `422` nếu dữ liệu mới không hợp lệ; `429` khi rate limit.
+
+### Rate limiting
+Register, login, resend/verify email, request email change, password change,
+logout và gửi review report dùng fixed-window limit theo IP và định danh tài
+khoản phù hợp. Hạn mức cấu hình bằng `RATE_LIMIT_*`; định danh lưu bằng HMAC,
+không lưu email/IP dạng thô. Counter nằm trong bảng dùng chung
+`RATE_LIMIT_BUCKETS` của database để áp dụng xuyên nhiều worker/instance.
+Request vượt hạn trả `429` và `Retry-After`.
 
 ### Trang cá nhân công khai — `GET /api/users/{user_id}/public-profile`
 Trả về `user_id`, họ tên, ngành học, ngày tham gia, điểm uy tín, số review và

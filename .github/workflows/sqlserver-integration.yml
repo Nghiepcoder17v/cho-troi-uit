@@ -173,6 +173,29 @@ jobs:
             -S localhost -U sa -P "$MSSQL_SA_PASSWORD" -C -b \
             -d ChoTroUIT_DB6A_Test -i "/tmp/$(basename "$migration")"
 
+      - name: Seed a legacy user before identity security migration
+        env:
+          MSSQL_SA_PASSWORD: ${{ format('UIT-CI-{0}-Aa9!', github.run_id) }}
+        run: |
+          set -euo pipefail
+          container_id="${{ job.services.sqlserver.id }}"
+          docker exec "$container_id" /opt/mssql-tools18/bin/sqlcmd \
+            -S localhost -U sa -P "$MSSQL_SA_PASSWORD" -C -b \
+            -d ChoTroUIT_DB6A_Test \
+            -Q "INSERT INTO dbo.USERS (student_id, email, password_hash, full_name) VALUES ('29999999', '29999999@gm.uit.edu.vn', 'legacy-hash-fixture', N'Legacy identity migration fixture')"
+
+      - name: Apply identity security migration
+        env:
+          MSSQL_SA_PASSWORD: ${{ format('UIT-CI-{0}-Aa9!', github.run_id) }}
+        run: |
+          set -euo pipefail
+          container_id="${{ job.services.sqlserver.id }}"
+          migration="database_scripts/migrations/20261201_identity_security.sql"
+          docker cp "$migration" "$container_id:/tmp/$(basename "$migration")"
+          docker exec "$container_id" /opt/mssql-tools18/bin/sqlcmd \
+            -S localhost -U sa -P "$MSSQL_SA_PASSWORD" -C -b \
+            -d ChoTroUIT_DB6A_Test -i "/tmp/$(basename "$migration")"
+
       - name: Exercise DWH SCD2 upgrade migration on a legacy schema
         env:
           MSSQL_SA_PASSWORD: ${{ format('UIT-CI-{0}-Aa9!', github.run_id) }}

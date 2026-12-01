@@ -43,9 +43,9 @@ def _insert_user(connection: sa.Connection, label: str) -> int:
         sa.text(
             """
             INSERT INTO dbo.USERS
-                (student_id, email, password_hash, full_name, major)
+                (student_id, email, password_hash, full_name, major, email_verified_at)
             OUTPUT INSERTED.user_id
-            VALUES (:student_id, :email, :password_hash, :full_name, :major)
+            VALUES (:student_id, :email, :password_hash, :full_name, :major, SYSUTCDATETIME())
             """
         ),
         {

@@ -2,6 +2,7 @@ export function AccountView({
   user, products, purchases, sales, cart, favorites, favoritesError, pendingFavoriteIds, theme,
   onToggleTheme, onSignOut, onAction, onReviewSaved, onRemoveCart, onCheckout, onProfileUpdated,
   onProductUpdated, onOpenPublicProfile, onRemoveFavorite, onViewFavorite, onBrowseMarketplace, onRefreshFavorites,
+  onSessionRevoked,
 }: {
   user: User;
   products: Product[];
@@ -25,6 +26,7 @@ export function AccountView({
   onViewFavorite: (id: number) => void;
   onBrowseMarketplace: () => void;
   onRefreshFavorites: () => void;
+  onSessionRevoked: (message: string) => void;
 }) {
   const [section, setSection] = useState<AccountSection>("overview");
   const [reputation, setReputation] = useState<SellerReputation | null>(null);
@@ -144,7 +146,7 @@ export function AccountView({
           </section>
         </section>}
 
-        {section === "profile" && <ProfileEditor user={user} onSave={onProfileUpdated} />}
+        {section === "profile" && <ProfileEditor user={user} onSave={onProfileUpdated} onEmailChangeRequested={onSessionRevoked} />}
         {section === "listings" && <ProductManagement products={products} onUpdated={onProductUpdated} />}
         {section === "favorites" && <section className="account-section-content">
           <section className="account-card">
@@ -209,7 +211,7 @@ export function AccountView({
                 </div> : <div className="empty-state">Bạn chưa gửi báo cáo đánh giá nào.</div>}
           </section>
         </section>}
-        {section === "settings" && <AccountSettings theme={theme} onToggleTheme={onToggleTheme} onSignOut={onSignOut} />}
+        {section === "settings" && <AccountSettings theme={theme} onToggleTheme={onToggleTheme} onSignOut={onSignOut} onSessionRevoked={onSessionRevoked} />}
       </section>
     </div>
   </main>;

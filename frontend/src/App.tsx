@@ -4,6 +4,7 @@ import { ProductDetailModal } from "./components/ProductDetailModal";
 import { CartDrawer } from "./components/CartDrawer";
 import { AuthModal } from "./components/AuthModal";
 import { AccountView } from "./pages/AccountPage";
+import { EmailVerificationPage } from "./pages/EmailVerificationPage";
 import { MarketPage } from "./pages/MarketPage";
 import { ExplorePage } from "./pages/ExplorePage";
 import { PublicProfilePage } from "./pages/PublicProfilePage";
@@ -34,6 +35,9 @@ import type { AdminRoleCode, Category, Condition, FavoriteItem, OrderAction, Pag
 import { useTheme } from "./hooks/useTheme";
 
 function App() {
+  const [showVerificationPage, setShowVerificationPage] = useState(
+    window.location.pathname === "/verify-email",
+  );
   const [user, setUser] = useState<User | null>(null);
   const [roleCodes, setRoleCodes] = useState<AdminRoleCode[]>([]);
   const isAdmin = roleCodes.includes("ADMIN");
@@ -322,6 +326,27 @@ function App() {
     setError(logoutFailed ? "Không thể xác nhận đăng xuất với máy chủ. Hãy thử lại." : "");
   };
 
+  const handleSessionRevoked = (message: string) => {
+    localStorage.removeItem("cart");
+    setCart([]);
+    setFavorites([]);
+    setFavoritesError("");
+    setPendingFavoriteIds(new Set());
+    setPurchases([]);
+    setSales([]);
+    setMyProducts([]);
+    setUser(null);
+    setRoleCodes([]);
+    setView("market");
+    setPublicProfileUserId(null);
+    setShowCart(false);
+    setSelectedProduct(null);
+    setAuthMode("login");
+    setShowAuth(true);
+    setError("");
+    setNotice(message);
+  };
+
   const navigate = (nextView: AppView) => {
     if (nextView === "admin" && (!user || !isAdmin)) {
       setView("account");
@@ -420,7 +445,14 @@ function App() {
 
   const favoriteIds = new Set(favorites.map((item) => item.product_id));
 
-  return (
+  return showVerificationPage
+    ? <EmailVerificationPage onLogin={() => {
+      window.history.replaceState(null, "", "/");
+      setShowVerificationPage(false);
+      setAuthMode("login");
+      setShowAuth(true);
+    }} />
+    : (
     <AppShell
       user={user}
       isModerator={isModerator}
@@ -501,6 +533,7 @@ function App() {
         onViewFavorite={(productId) => void openFavoriteProduct(productId)}
         onBrowseMarketplace={() => setView("explore")}
         onRefreshFavorites={() => void refreshFavorites().catch(() => undefined)}
+        onSessionRevoked={handleSessionRevoked}
       />}
       {view === "account" && !user && <div className="empty-state account-empty">Đăng nhập để xem tài khoản của bạn.</div>}
       {view === "moderation" && user && isModerator && <ReviewModerationPage

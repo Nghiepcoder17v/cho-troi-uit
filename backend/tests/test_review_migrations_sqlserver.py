@@ -522,3 +522,31 @@ def test_dwh_scd2_migration_backfills_and_enforces_current_version_index(
                     """
                 )
             )
+
+
+def test_identity_security_migration_adds_shared_state_and_preserves_legacy_users(
+    review_engine: sa.Engine,
+):
+    with review_engine.connect() as connection:
+        legacy = connection.execute(
+            sa.text(
+                """
+                SELECT email_verified_at, pending_email, session_version
+                FROM dbo.USERS
+                WHERE student_id = '29999999'
+                """
+            )
+        ).mappings().one()
+        assert legacy["email_verified_at"] is None
+        assert legacy["pending_email"] is None
+        assert legacy["session_version"] == 0
+
+        tables = connection.execute(
+            sa.text(
+                """
+                SELECT name FROM sys.tables
+                WHERE name IN ('EMAIL_VERIFICATION_TOKENS', 'RATE_LIMIT_BUCKETS')
+                """
+            )
+        ).scalars().all()
+        assert set(tables) == {"EMAIL_VERIFICATION_TOKENS", "RATE_LIMIT_BUCKETS"}

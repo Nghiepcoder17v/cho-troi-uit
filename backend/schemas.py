@@ -87,6 +87,7 @@ class UserOut(BaseModel):
     email: str
     full_name: str
     major: Optional[str] = None
+    email_verified: bool
     created_at: datetime
 
 
@@ -139,6 +140,39 @@ class ChangePasswordRequest(BaseModel):
         if self.current_password == self.new_password:
             raise ValueError("Mật khẩu mới phải khác mật khẩu hiện tại")
         return self
+
+
+class EmailVerificationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    token: str = Field(
+        ...,
+        min_length=20,
+        max_length=128,
+        pattern=r"^[A-Za-z0-9_-]+$",
+    )
+
+
+class EmailChangeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    current_password: str = Field(..., min_length=1)
+    new_email: str = Field(..., min_length=1, max_length=100)
+
+    @field_validator("current_password")
+    @classmethod
+    def _email_change_password_byte_limit(cls, value: str) -> str:
+        if len(value.encode("utf-8")) > 72:
+            raise ValueError("Mật khẩu tối đa 72 byte")
+        return value
+
+    @field_validator("new_email")
+    @classmethod
+    def _new_email(cls, value: str) -> str:
+        value = value.strip().lower()
+        if not _EMAIL_RE.match(value):
+            raise ValueError("Chỉ chấp nhận email sinh viên UIT (@gm.uit.edu.vn)")
+        return value
 
 
 class PublicProfileOut(BaseModel):

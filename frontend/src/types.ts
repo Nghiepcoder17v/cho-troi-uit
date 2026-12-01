@@ -251,6 +251,7 @@ export interface User {
   user_id: number;
   student_id: string;
   email: string;
+  email_verified: boolean;
   full_name: string;
   major: string | null;
   created_at: string;

@@ -119,6 +119,18 @@ jobs:
             done
           done
 
+      - name: Apply identity security migration
+        env:
+          MSSQL_SA_PASSWORD: ${{ format('UIT-CI-{0}-Aa9!', github.run_id) }}
+        run: |
+          set -euo pipefail
+          container_id="${{ job.services.sqlserver.id }}"
+          migration="database_scripts/migrations/20261201_identity_security.sql"
+          docker cp "$migration" "$container_id:/tmp/$(basename "$migration")"
+          docker exec "$container_id" /opt/mssql-tools18/bin/sqlcmd \
+            -S localhost -U sa -P "$MSSQL_SA_PASSWORD" -C -b \
+            -d ChoTroUIT_DB6B_Test -i "/tmp/$(basename "$migration")"
+
       - name: Run DB-6B SQL Server integration tests
         working-directory: backend
         run: python -m pytest -v tests/test_reporting_sqlserver_integration.py

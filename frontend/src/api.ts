@@ -103,6 +103,27 @@ export async function login(email: string, password: string): Promise<{ user_id:
   })).data;
 }
 
+export async function resendEmailVerification(): Promise<void> {
+  await request("/api/auth/resend-verification", { method: "POST" });
+}
+
+export async function verifyEmail(token: string): Promise<void> {
+  await request("/api/auth/verify-email", {
+    method: "POST",
+    body: JSON.stringify({ token }),
+  });
+}
+
+export async function requestEmailChange(body: {
+  current_password: string;
+  new_email: string;
+}): Promise<void> {
+  await request("/api/users/me/request-email-change", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
 export async function logout(): Promise<void> {
   await request("/api/auth/logout", { method: "POST" });
 }

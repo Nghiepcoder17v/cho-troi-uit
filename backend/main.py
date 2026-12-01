@@ -1,5 +1,7 @@
 import math
 import os
+import hashlib
+import secrets
 from datetime import timedelta
 from decimal import Decimal
 from typing import Optional
@@ -14,10 +16,13 @@ from sqlalchemy.orm import Session, aliased, joinedload
 import models
 import schemas
 from database import get_db
+from email_delivery import EmailDeliveryError, EmailSender, get_email_sender
+from rate_limit import enforce_rate_limit
 from security import (
     ACCESS_TOKEN_COOKIE_NAME,
     ACCESS_TOKEN_EXPIRE_MINUTES,
     create_access_token,
+    get_authenticated_user,
     get_current_user,
     require_admin,
     require_moderator,
@@ -74,8 +79,84 @@ def health_check(db: Session = Depends(get_db)):
 # ==========================================================================
 # 1. XÁC THỰC
 # ==========================================================================
+def _issue_email_token(
+    db: Session,
+    user: models.User,
+    target_email: str,
+    purpose: str,
+) -> str:
+    now = models.utcnow()
+    ttl_minutes = int(os.getenv("EMAIL_VERIFICATION_TOKEN_TTL_MINUTES", "30"))
+    if ttl_minutes < 1:
+        raise RuntimeError("EMAIL_VERIFICATION_TOKEN_TTL_MINUTES must be positive")
+    db.execute(
+        update(models.EmailVerificationToken)
+        .where(
+            models.EmailVerificationToken.user_id == user.user_id,
+            models.EmailVerificationToken.consumed_at.is_(None),
+            models.EmailVerificationToken.invalidated_at.is_(None),
+        )
+        .values(invalidated_at=now)
+    )
+    token = secrets.token_urlsafe(32)
+    db.add(
+        models.EmailVerificationToken(
+            user_id=user.user_id,
+            token_hash=hashlib.sha256(token.encode("ascii")).hexdigest(),
+            target_email=target_email,
+            purpose=purpose,
+            created_at=now,
+            expires_at=now + timedelta(minutes=ttl_minutes),
+        )
+    )
+    return token
+
+
+def _send_email_token(
+    sender: EmailSender,
+    recipient: str,
+    token: str,
+    purpose: str,
+) -> None:
+    try:
+        sender.send_verification_email(recipient, token, purpose)
+    except EmailDeliveryError:
+        raise HTTPException(
+            status_code=503,
+            detail="Không thể gửi email xác minh. Vui lòng thử lại sau.",
+        )
+
+
+def _set_access_cookie(response: Response, user: models.User) -> None:
+    response.set_cookie(
+        key=ACCESS_TOKEN_COOKIE_NAME,
+        value=create_access_token(user.user_id, user.session_version),
+        max_age=ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+        httponly=True,
+        secure=True,
+        samesite="lax",
+        path="/",
+    )
+
+
+def _delete_access_cookie(response: Response) -> None:
+    response.delete_cookie(
+        key=ACCESS_TOKEN_COOKIE_NAME,
+        httponly=True,
+        secure=True,
+        samesite="lax",
+        path="/",
+    )
+
+
 @app.post("/api/auth/register", response_model=schemas.UserEnvelope, status_code=201)
-def register(body: schemas.RegisterRequest, db: Session = Depends(get_db)):
+def register(
+    body: schemas.RegisterRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    sender: EmailSender = Depends(get_email_sender),
+):
+    enforce_rate_limit(db, request, "REGISTER", body.email)
     exists = db.scalar(
         select(models.User.user_id).where(
             (models.User.email == body.email) | (models.User.student_id == body.student_id)
@@ -93,42 +174,240 @@ def register(body: schemas.RegisterRequest, db: Session = Depends(get_db)):
     )
     db.add(user)
     try:
+        db.flush()
+        token = _issue_email_token(db, user, user.email, "verify")
         db.commit()
     except IntegrityError:  # 2 request đăng ký trùng nhau chạy song song
         db.rollback()
         raise HTTPException(status_code=409, detail="Email hoặc MSSV đã được đăng ký")
     db.refresh(user)
-    return {"status": "success", "message": "Đăng ký thành công", "data": user}
+    _send_email_token(sender, user.email, token, "verify")
+    return {
+        "status": "success",
+        "message": "Tài khoản đã tạo. Hãy xác minh email UIT để bắt đầu sử dụng.",
+        "data": user,
+    }
 
 
 @app.post("/api/auth/login", response_model=schemas.SessionEnvelope)
-def login(body: schemas.LoginRequest, response: Response, db: Session = Depends(get_db)):
+def login(
+    body: schemas.LoginRequest,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    enforce_rate_limit(db, request, "LOGIN", body.email)
     user = db.scalar(select(models.User).where(models.User.email == body.email))
     # Cùng một thông báo cho "sai email" và "sai mật khẩu" để không lộ email nào đã đăng ký
     if not verify_password(body.password, user.password_hash if user else None):
         raise HTTPException(status_code=401, detail="Email hoặc mật khẩu không đúng")
-    response.set_cookie(
-        key=ACCESS_TOKEN_COOKIE_NAME,
-        value=create_access_token(user.user_id),
-        max_age=ACCESS_TOKEN_EXPIRE_MINUTES * 60,
-        httponly=True,
-        secure=True,
-        samesite="lax",
-        path="/",
-    )
+    if not user.email_verified:
+        limited_session = JSONResponse(
+            status_code=403,
+            content={"detail": "EMAIL_NOT_VERIFIED"},
+        )
+        _set_access_cookie(limited_session, user)
+        return limited_session
+    _set_access_cookie(response, user)
     return {"status": "success", "data": {"user_id": user.user_id, "major": user.major}}
 
 
 @app.post("/api/auth/logout", response_model=schemas.MessageEnvelope)
-def logout(response: Response):
-    response.delete_cookie(
-        key=ACCESS_TOKEN_COOKIE_NAME,
-        httponly=True,
-        secure=True,
-        samesite="lax",
-        path="/",
-    )
+def logout(
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_authenticated_user),
+):
+    enforce_rate_limit(db, request, "LOGOUT", str(current_user.user_id))
+    current_user.session_version += 1
+    db.commit()
+    _delete_access_cookie(response)
     return {"status": "success", "message": "Đã đăng xuất thành công."}
+
+
+@app.post("/api/auth/resend-verification", response_model=schemas.MessageEnvelope, status_code=202)
+def resend_email_verification(
+    request: Request,
+    db: Session = Depends(get_db),
+    sender: EmailSender = Depends(get_email_sender),
+    current_user: models.User = Depends(get_authenticated_user),
+):
+    enforce_rate_limit(db, request, "RESEND_VERIFICATION", str(current_user.user_id))
+    db.scalar(
+        select(models.User.user_id)
+        .where(models.User.user_id == current_user.user_id)
+        .with_hint(models.User, "WITH (UPDLOCK, HOLDLOCK)", dialect_name="mssql")
+    )
+    purpose = "change" if current_user.pending_email else "verify"
+    target_email = current_user.pending_email or current_user.email
+    cooldown = int(os.getenv("EMAIL_VERIFICATION_RESEND_COOLDOWN_SECONDS", "60"))
+    if cooldown < 1:
+        raise RuntimeError("EMAIL_VERIFICATION_RESEND_COOLDOWN_SECONDS must be positive")
+    latest = db.scalar(
+        select(models.EmailVerificationToken.created_at)
+        .where(
+            models.EmailVerificationToken.user_id == current_user.user_id,
+            models.EmailVerificationToken.purpose == purpose,
+            models.EmailVerificationToken.invalidated_at.is_(None),
+        )
+        .order_by(models.EmailVerificationToken.created_at.desc())
+        .limit(1)
+    )
+    if (
+        target_email
+        and not (current_user.email_verified and purpose == "verify")
+        and (latest is None or latest <= models.utcnow() - timedelta(seconds=cooldown))
+    ):
+        token = _issue_email_token(db, current_user, target_email, purpose)
+        db.commit()
+        _send_email_token(sender, target_email, token, purpose)
+    return {
+        "status": "success",
+        "message": "Nếu cần xác minh, email hướng dẫn sẽ được gửi đến địa chỉ phù hợp.",
+    }
+
+
+@app.post("/api/auth/verify-email", response_model=schemas.MessageEnvelope)
+def verify_email(
+    body: schemas.EmailVerificationRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    token_hash = hashlib.sha256(body.token.encode("ascii")).hexdigest()
+    token_for_limit = db.scalar(
+        select(models.EmailVerificationToken).where(
+            models.EmailVerificationToken.token_hash == token_hash
+        )
+    )
+    account_identity = (
+        str(token_for_limit.user_id)
+        if token_for_limit is not None
+        else token_hash
+    )
+    enforce_rate_limit(db, request, "VERIFY_EMAIL", account_identity)
+    token_record = db.scalar(
+        select(models.EmailVerificationToken)
+        .where(models.EmailVerificationToken.token_hash == token_hash)
+        .with_hint(
+            models.EmailVerificationToken,
+            "WITH (UPDLOCK, HOLDLOCK)",
+            dialect_name="mssql",
+        )
+    )
+    invalid_token = HTTPException(
+        status_code=400,
+        detail="EMAIL_VERIFICATION_INVALID_OR_EXPIRED",
+    )
+    now = models.utcnow()
+    if (
+        token_record is None
+        or token_record.consumed_at is not None
+        or token_record.invalidated_at is not None
+        or token_record.expires_at <= now
+    ):
+        raise invalid_token
+
+    user = db.get(models.User, token_record.user_id)
+    if user is None:
+        raise invalid_token
+    if token_record.purpose == "verify":
+        if user.email_verified or user.email != token_record.target_email:
+            raise invalid_token
+        user.email_verified_at = now
+    elif token_record.purpose == "change":
+        if user.pending_email != token_record.target_email:
+            raise invalid_token
+        email_in_use = db.scalar(
+            select(models.User.user_id).where(
+                models.User.email == token_record.target_email,
+                models.User.user_id != user.user_id,
+            )
+        )
+        if email_in_use is not None:
+            raise HTTPException(status_code=409, detail="EMAIL_ALREADY_IN_USE")
+        user.email = token_record.target_email
+        user.pending_email = None
+        user.email_verified_at = now
+        user.session_version += 1
+    else:
+        raise invalid_token
+
+    consumed = db.execute(
+        update(models.EmailVerificationToken)
+        .where(
+            models.EmailVerificationToken.token_id == token_record.token_id,
+            models.EmailVerificationToken.consumed_at.is_(None),
+            models.EmailVerificationToken.invalidated_at.is_(None),
+            models.EmailVerificationToken.expires_at > now,
+        )
+        .values(consumed_at=now)
+    )
+    if consumed.rowcount != 1:
+        raise invalid_token
+    db.execute(
+        update(models.EmailVerificationToken)
+        .where(
+            models.EmailVerificationToken.user_id == user.user_id,
+            models.EmailVerificationToken.token_id != token_record.token_id,
+            models.EmailVerificationToken.consumed_at.is_(None),
+            models.EmailVerificationToken.invalidated_at.is_(None),
+        )
+        .values(invalidated_at=now)
+    )
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="EMAIL_ALREADY_IN_USE")
+    return {
+        "status": "success",
+        "message": "Email đã được xác minh. Hãy đăng nhập để tiếp tục.",
+    }
+
+
+@app.post("/api/users/me/request-email-change", response_model=schemas.MessageEnvelope)
+def request_email_change(
+    body: schemas.EmailChangeRequest,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+    sender: EmailSender = Depends(get_email_sender),
+    current_user: models.User = Depends(get_authenticated_user),
+):
+    enforce_rate_limit(db, request, "EMAIL_CHANGE", str(current_user.user_id))
+    db.scalar(
+        select(models.User.user_id)
+        .where(models.User.user_id == current_user.user_id)
+        .with_hint(models.User, "WITH (UPDLOCK, HOLDLOCK)", dialect_name="mssql")
+    )
+    if not verify_password(body.current_password, current_user.password_hash):
+        raise HTTPException(status_code=400, detail="Mật khẩu hiện tại không chính xác")
+    if body.new_email.split("@", 1)[0] != current_user.student_id:
+        raise HTTPException(
+            status_code=400,
+            detail="Email mới phải trùng MSSV của tài khoản",
+        )
+    if body.new_email == current_user.email:
+        raise HTTPException(status_code=400, detail="Email mới phải khác email hiện tại")
+    exists = db.scalar(
+        select(models.User.user_id).where(
+            models.User.email == body.new_email,
+            models.User.user_id != current_user.user_id,
+        )
+    )
+    if exists is not None:
+        raise HTTPException(status_code=409, detail="Email đã được sử dụng")
+    current_user.pending_email = body.new_email
+    current_user.session_version += 1
+    token = _issue_email_token(db, current_user, body.new_email, "change")
+    db.commit()
+    _delete_access_cookie(response)
+    _send_email_token(sender, body.new_email, token, "change")
+    return {
+        "status": "success",
+        "message": "Đã gửi liên kết xác minh email mới. Email hiện tại chưa được thay thế.",
+    }
 
 
 @app.get("/api/users/me", response_model=schemas.UserEnvelope)
@@ -1123,15 +1402,20 @@ def revoke_admin_managed_role(
 @app.post("/api/users/me/change-password", response_model=schemas.MessageEnvelope)
 def change_my_password(
     body: schemas.ChangePasswordRequest,
+    request: Request,
+    response: Response,
     db: Session = Depends(get_db),
     current_user: models.User = Depends(get_current_user),
 ):
+    enforce_rate_limit(db, request, "CHANGE_PASSWORD", str(current_user.user_id))
     if not verify_password(body.current_password, current_user.password_hash):
         raise HTTPException(status_code=400, detail="Mật khẩu hiện tại không chính xác")
 
     current_user.password_hash = hash_password(body.new_password)
+    current_user.session_version += 1
     current_user.updated_at = models.utcnow()
     db.commit()
+    _delete_access_cookie(response)
     return {"status": "success", "message": "Đã đổi mật khẩu thành công."}
 
 
@@ -2061,9 +2345,11 @@ def _lock_review_report(db: Session, report_id: int) -> models.ReviewReport:
 def submit_review_report(
     review_id: int,
     body: schemas.ReviewReportCreate,
+    request: Request,
     db: Session = Depends(get_db),
     current_user: models.User = Depends(get_current_user),
 ):
+    enforce_rate_limit(db, request, "REVIEW_REPORT", str(current_user.user_id))
     review = db.scalar(
         select(models.Review)
         .where(models.Review.review_id == review_id)

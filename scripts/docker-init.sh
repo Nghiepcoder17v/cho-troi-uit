@@ -36,4 +36,15 @@ else
   echo "ChoTroUIT already has its core tables: leaving existing schema and data untouched."
 fi
 
+identity_schema_parts=$(run_sql -d ChoTroUIT -h -1 -W -Q "SET NOCOUNT ON; SELECT (CASE WHEN COL_LENGTH(N'dbo.USERS', N'email_verified_at') IS NOT NULL THEN 1 ELSE 0 END) + (CASE WHEN COL_LENGTH(N'dbo.USERS', N'pending_email') IS NOT NULL THEN 1 ELSE 0 END) + (CASE WHEN COL_LENGTH(N'dbo.USERS', N'session_version') IS NOT NULL THEN 1 ELSE 0 END) + (CASE WHEN OBJECT_ID(N'dbo.EMAIL_VERIFICATION_TOKENS', N'U') IS NOT NULL THEN 1 ELSE 0 END) + (CASE WHEN OBJECT_ID(N'dbo.RATE_LIMIT_BUCKETS', N'U') IS NOT NULL THEN 1 ELSE 0 END);" | tr -d '[:space:]')
+if [ "$identity_schema_parts" = "0" ]; then
+  echo "Applying additive identity security migration."
+  run_sql -d ChoTroUIT -i /database_scripts/migrations/20261201_identity_security.sql
+elif [ "$identity_schema_parts" != "5" ]; then
+  echo "Identity security schema is partially present. No migration was run; inspect and repair it manually." >&2
+  exit 1
+else
+  echo "Identity security schema is already present."
+fi
+
 echo "Database initialization check completed. DWH tables are created by the ETL on its first run."
