@@ -38,6 +38,7 @@ jobs:
     env:
       RUN_SQLSERVER_INTEGRATION: "1"
       SQLSERVER_TEST_DATABASE_URL: "mssql+pyodbc://sa:${{ format('UIT-CI-{0}-Aa9%21', github.run_id) }}@127.0.0.1:1433/ChoTroUIT_DB6A_Test?driver=ODBC+Driver+18+for+SQL+Server&TrustServerCertificate=yes"
+      SQLSERVER_DWH_TEST_DATABASE_URL: "mssql+pyodbc://sa:${{ format('UIT-CI-{0}-Aa9%21', github.run_id) }}@127.0.0.1:1433/ChoTroUIT_DWH_Migration_Test?driver=ODBC+Driver+18+for+SQL+Server&TrustServerCertificate=yes"
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -86,7 +87,7 @@ jobs:
 
           docker exec "$container_id" "$sqlcmd" \
             -S localhost -U sa -P "$MSSQL_SA_PASSWORD" -C -b \
-            -Q "IF DB_ID(N'ChoTroUIT_DB6A_Test') IS NULL CREATE DATABASE ChoTroUIT_DB6A_Test"
+            -Q "IF DB_ID(N'ChoTroUIT_DB6A_Test') IS NULL CREATE DATABASE ChoTroUIT_DB6A_Test; IF DB_ID(N'ChoTroUIT_DWH_Migration_Test') IS NULL CREATE DATABASE ChoTroUIT_DWH_Migration_Test"
 
       - name: Apply current base schema to the disposable test database
         env:
@@ -99,8 +100,34 @@ jobs:
           docker exec "$container_id" /opt/mssql-tools18/bin/sqlcmd \
             -S localhost -U sa -P "$MSSQL_SA_PASSWORD" -C -b \
             -d ChoTroUIT_DB6A_Test -i /tmp/01_init_schema.sql
+          docker cp database_scripts/02_seed_reference_data.sql \
+            "$container_id:/tmp/02_seed_reference_data.sql"
+          docker exec "$container_id" /opt/mssql-tools18/bin/sqlcmd \
+            -S localhost -U sa -P "$MSSQL_SA_PASSWORD" -C -b \
+            -d ChoTroUIT_DB6A_Test -i /tmp/02_seed_reference_data.sql
 
-      - name: Apply DB6A, DB6B, DB6C and DB6D migrations twice to verify idempotency
+      - name: Apply OLTP migrations through DB6D in dependency order
+        env:
+          MSSQL_SA_PASSWORD: ${{ format('UIT-CI-{0}-Aa9!', github.run_id) }}
+        run: |
+          set -euo pipefail
+          container_id="${{ job.services.sqlserver.id }}"
+          for migration in \
+            database_scripts/migrations/20261110_purchase_requests.sql \
+            database_scripts/migrations/20261110_reviews.sql \
+            database_scripts/migrations/20261111_student_id_length.sql \
+            database_scripts/migrations/20261112_transaction_events.sql \
+            database_scripts/migrations/20261113_user_favorites.sql \
+            database_scripts/migrations/20261113_product_reports.sql \
+            database_scripts/migrations/20261113_db6c_moderation.sql \
+            database_scripts/migrations/20261113_db6d_role_assignment_events.sql; do
+            docker cp "$migration" "$container_id:/tmp/$(basename "$migration")"
+            docker exec "$container_id" /opt/mssql-tools18/bin/sqlcmd \
+              -S localhost -U sa -P "$MSSQL_SA_PASSWORD" -C -b \
+              -d ChoTroUIT_DB6A_Test -i "/tmp/$(basename "$migration")"
+          done
+
+      - name: Verify idempotent DB6A to DB6D migrations
         env:
           MSSQL_SA_PASSWORD: ${{ format('UIT-CI-{0}-Aa9!', github.run_id) }}
         run: |
@@ -112,12 +139,56 @@ jobs:
             database_scripts/migrations/20261113_db6c_moderation.sql \
             database_scripts/migrations/20261113_db6d_role_assignment_events.sql; do
             docker cp "$migration" "$container_id:/tmp/$(basename "$migration")"
-            for attempt in 1 2; do
-              docker exec "$container_id" /opt/mssql-tools18/bin/sqlcmd \
-                -S localhost -U sa -P "$MSSQL_SA_PASSWORD" -C -b \
-                -d ChoTroUIT_DB6A_Test -i "/tmp/$(basename "$migration")"
-            done
+            docker exec "$container_id" /opt/mssql-tools18/bin/sqlcmd \
+              -S localhost -U sa -P "$MSSQL_SA_PASSWORD" -C -b \
+              -d ChoTroUIT_DB6A_Test -i "/tmp/$(basename "$migration")"
           done
+
+      - name: Apply review moderation and seed pre-escalation legacy reports
+        env:
+          MSSQL_SA_PASSWORD: ${{ format('UIT-CI-{0}-Aa9!', github.run_id) }}
+        run: |
+          set -euo pipefail
+          container_id="${{ job.services.sqlserver.id }}"
+          migration="database_scripts/migrations/20261120_review_moderation.sql"
+          docker cp "$migration" "$container_id:/tmp/$(basename "$migration")"
+          docker exec "$container_id" /opt/mssql-tools18/bin/sqlcmd \
+            -S localhost -U sa -P "$MSSQL_SA_PASSWORD" -C -b \
+            -d ChoTroUIT_DB6A_Test -i "/tmp/$(basename "$migration")"
+          seed="backend/tests/sqlserver/seed_review_escalation_legacy.sql"
+          docker cp "$seed" "$container_id:/tmp/$(basename "$seed")"
+          docker exec "$container_id" /opt/mssql-tools18/bin/sqlcmd \
+            -S localhost -U sa -P "$MSSQL_SA_PASSWORD" -C -b \
+            -d ChoTroUIT_DB6A_Test -i "/tmp/$(basename "$seed")"
+
+      - name: Apply one-shot escalation history migration
+        env:
+          MSSQL_SA_PASSWORD: ${{ format('UIT-CI-{0}-Aa9!', github.run_id) }}
+        run: |
+          set -euo pipefail
+          container_id="${{ job.services.sqlserver.id }}"
+          migration="database_scripts/migrations/20261121_review_escalation_history.sql"
+          docker cp "$migration" "$container_id:/tmp/$(basename "$migration")"
+          docker exec "$container_id" /opt/mssql-tools18/bin/sqlcmd \
+            -S localhost -U sa -P "$MSSQL_SA_PASSWORD" -C -b \
+            -d ChoTroUIT_DB6A_Test -i "/tmp/$(basename "$migration")"
+
+      - name: Exercise DWH SCD2 upgrade migration on a legacy schema
+        env:
+          MSSQL_SA_PASSWORD: ${{ format('UIT-CI-{0}-Aa9!', github.run_id) }}
+        run: |
+          set -euo pipefail
+          container_id="${{ job.services.sqlserver.id }}"
+          seed="backend/tests/sqlserver/seed_legacy_dwh_product.sql"
+          docker cp "$seed" "$container_id:/tmp/$(basename "$seed")"
+          docker exec "$container_id" /opt/mssql-tools18/bin/sqlcmd \
+            -S localhost -U sa -P "$MSSQL_SA_PASSWORD" -C -b \
+            -d ChoTroUIT_DWH_Migration_Test -i "/tmp/$(basename "$seed")"
+          migration="database_scripts/migrations/20261111_dwh_product_scd2.sql"
+          docker cp "$migration" "$container_id:/tmp/$(basename "$migration")"
+          docker exec "$container_id" /opt/mssql-tools18/bin/sqlcmd \
+            -S localhost -U sa -P "$MSSQL_SA_PASSWORD" -C -b \
+            -d ChoTroUIT_DWH_Migration_Test -i "/tmp/$(basename "$migration")"
 
       - name: Run SQL Server integration tests
         working-directory: backend

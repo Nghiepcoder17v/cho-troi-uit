@@ -10,6 +10,10 @@ def buy(client, headers, product_id, amount=45000):
     )
 
 
+def user_id(client, headers):
+    return client.get("/api/users/me", headers=headers).json()["data"]["user_id"]
+
+
 def complete(client, buyer_headers, seller_headers, product_id):
     transaction_id = buy(client, buyer_headers, product_id).json()["data"]["transaction_id"]
     assert client.post(
@@ -50,8 +54,12 @@ def test_buyer_and_seller_can_review_each_other_after_completed(
     assert seller_reviews.status_code == buyer_reviews.status_code == 200
     assert seller_reviews.json()["data"][0]["rating"] == 5
     assert seller_reviews.json()["data"][0]["reviewer"]["user_id"] == buyer_id
+    assert seller_reviews.json()["data"][0]["direction"] == "received"
+    assert seller_reviews.json()["data"][0]["counterparty"]["user_id"] == buyer_id
     assert buyer_reviews.json()["data"][0]["rating"] == 4
     assert buyer_reviews.json()["data"][0]["reviewer"]["user_id"] == seller_id
+    assert buyer_reviews.json()["data"][0]["direction"] == "received"
+    assert buyer_reviews.json()["data"][0]["counterparty"]["user_id"] == seller_id
 
     purchases = client.get("/api/transactions/purchases", headers=buyer_headers).json()["data"]
     sales = client.get("/api/transactions/sales", headers=seller_headers).json()["data"]
@@ -71,6 +79,333 @@ def test_outsider_cannot_review_completed_transaction(
         json={"rating": 5},
     )
     assert response.status_code == 403
+
+
+def test_unauthenticated_review_creation_returns_401(client, product_id):
+    response = client.post("/api/transactions/999999/reviews", json={"rating": 5})
+    assert response.status_code == 401
+
+
+def test_review_creation_rejects_untrusted_origin(
+    client, buyer_headers
+):
+    response = client.post(
+        "/api/transactions/999999/reviews",
+        headers={**buyer_headers, "Origin": "https://attacker.example"},
+        json={"rating": 5},
+    )
+    assert response.status_code == 403
+
+
+def test_missing_transaction_review_returns_404(client, buyer_headers):
+    response = client.post(
+        "/api/transactions/999999/reviews",
+        headers=buyer_headers,
+        json={"rating": 5},
+    )
+    assert response.status_code == 404
+
+
+def test_completed_transaction_without_seller_acceptance_cannot_be_reviewed(
+    client, buyer_headers, product_id, session_factory
+):
+    buyer_id = user_id(client, buyer_headers)
+    with session_factory() as session:
+        product = session.get(models.Product, product_id)
+        product.status = "Sold"
+        transaction = models.Transaction(
+            product_id=product_id,
+            buyer_id=buyer_id,
+            amount=45000,
+            status="Completed",
+        )
+        session.add(transaction)
+        session.commit()
+        transaction_id = transaction.transaction_id
+
+    response = client.post(
+        f"/api/transactions/{transaction_id}/reviews",
+        headers=buyer_headers,
+        json={"rating": 5},
+    )
+    assert response.status_code == 409
+
+
+def test_outsider_cannot_review_legacy_completed_transaction(
+    client, buyer_headers, seller_headers, product_id, session_factory
+):
+    buyer_id = user_id(client, buyer_headers)
+    outsider = register_and_login(client, "25520003")
+    with session_factory() as session:
+        product = session.get(models.Product, product_id)
+        product.status = "Sold"
+        transaction = models.Transaction(
+            product_id=product_id,
+            buyer_id=buyer_id,
+            amount=45000,
+            status="Completed",
+        )
+        session.add(transaction)
+        session.commit()
+        transaction_id = transaction.transaction_id
+
+    assert seller_headers
+    response = client.post(
+        f"/api/transactions/{transaction_id}/reviews",
+        headers=outsider,
+        json={"rating": 5},
+    )
+    assert response.status_code == 403
+    assert "historical" not in response.text.lower()
+
+
+def test_completed_transaction_with_null_seller_actor_cannot_be_reviewed(
+    client, buyer_headers, product_id, session_factory
+):
+    buyer_id = user_id(client, buyer_headers)
+    with session_factory() as session:
+        product = session.get(models.Product, product_id)
+        seller_id = product.seller_id
+        product.status = "Sold"
+        transaction = models.Transaction(
+            product_id=product_id,
+            buyer_id=buyer_id,
+            amount=45000,
+            status="Completed",
+        )
+        session.add(transaction)
+        session.flush()
+        session.add(
+            models.TransactionEvent(
+                transaction_id=transaction.transaction_id,
+                actor_user_id=None,
+                event_type="SELLER_ACCEPTED",
+                from_status="Pending",
+                to_status="Accepted",
+            )
+        )
+        session.commit()
+        transaction_id = transaction.transaction_id
+
+    assert seller_id is not None
+    response = client.post(
+        f"/api/transactions/{transaction_id}/reviews",
+        headers=buyer_headers,
+        json={"rating": 5},
+    )
+    assert response.status_code == 409
+    with session_factory() as session:
+        assert session.query(models.Review).count() == 0
+
+
+def test_outsider_cannot_review_malformed_completed_transaction(
+    client, buyer_headers, seller_headers, product_id, session_factory
+):
+    buyer_id = user_id(client, buyer_headers)
+    seller_id = user_id(client, seller_headers)
+    outsider = register_and_login(client, "25520003")
+    with session_factory() as session:
+        product = session.get(models.Product, product_id)
+        product.status = "Sold"
+        transaction = models.Transaction(
+            product_id=product_id,
+            buyer_id=buyer_id,
+            amount=45000,
+            status="Completed",
+        )
+        session.add(transaction)
+        session.flush()
+        session.add_all(
+            [
+                models.TransactionEvent(
+                    transaction_id=transaction.transaction_id,
+                    actor_user_id=seller_id,
+                    event_type="SELLER_ACCEPTED",
+                    from_status="Pending",
+                    to_status="Accepted",
+                ),
+                models.TransactionEvent(
+                    transaction_id=transaction.transaction_id,
+                    actor_user_id=None,
+                    event_type="SELLER_CONFIRMED",
+                    from_status="Accepted",
+                    to_status="Completed",
+                ),
+            ]
+        )
+        session.commit()
+        transaction_id = transaction.transaction_id
+
+    response = client.post(
+        f"/api/transactions/{transaction_id}/reviews",
+        headers=outsider,
+        json={"rating": 5},
+    )
+    assert response.status_code == 403
+    assert "historical" not in response.text.lower()
+
+
+def test_buyer_cannot_review_malformed_completed_transaction(
+    client, buyer_headers, seller_headers, product_id, session_factory
+):
+    buyer_id = user_id(client, buyer_headers)
+    seller_id = user_id(client, seller_headers)
+    with session_factory() as session:
+        product = session.get(models.Product, product_id)
+        product.status = "Sold"
+        transaction = models.Transaction(
+            product_id=product_id,
+            buyer_id=buyer_id,
+            amount=45000,
+            status="Completed",
+        )
+        session.add(transaction)
+        session.flush()
+        session.add_all(
+            [
+                models.TransactionEvent(
+                    transaction_id=transaction.transaction_id,
+                    actor_user_id=seller_id,
+                    event_type="SELLER_ACCEPTED",
+                    from_status="Pending",
+                    to_status="Accepted",
+                ),
+                models.TransactionEvent(
+                    transaction_id=transaction.transaction_id,
+                    actor_user_id=None,
+                    event_type="SELLER_CONFIRMED",
+                    from_status="Accepted",
+                    to_status="Completed",
+                ),
+            ]
+        )
+        session.commit()
+        transaction_id = transaction.transaction_id
+
+    response = client.post(
+        f"/api/transactions/{transaction_id}/reviews",
+        headers=buyer_headers,
+        json={"rating": 5},
+    )
+    assert response.status_code == 409
+    assert "không thể xác minh" in response.json()["detail"].lower()
+    with session_factory() as session:
+        assert session.query(models.Review).count() == 0
+
+
+def test_valid_system_completion_null_actor_remains_reviewable(
+    client, buyer_headers, seller_headers, product_id, session_factory
+):
+    transaction_id = complete(client, buyer_headers, seller_headers, product_id)
+    with session_factory() as session:
+        session.add(
+            models.TransactionEvent(
+                transaction_id=transaction_id,
+                actor_user_id=None,
+                event_type="TRANSACTION_COMPLETED",
+                from_status="Completed",
+                to_status="Completed",
+            )
+        )
+        session.commit()
+
+    buyer_review = client.post(
+        f"/api/transactions/{transaction_id}/reviews",
+        headers=buyer_headers,
+        json={"rating": 5},
+    )
+    seller_review = client.post(
+        f"/api/transactions/{transaction_id}/reviews",
+        headers=seller_headers,
+        json={"rating": 4},
+    )
+    assert buyer_review.status_code == 201
+    assert seller_review.status_code == 201
+
+
+def test_completed_transaction_with_conflicting_seller_actors_cannot_be_reviewed(
+    client, buyer_headers, seller_headers, product_id, session_factory
+):
+    buyer_id = user_id(client, buyer_headers)
+    seller_id = user_id(client, seller_headers)
+    other_seller = register_and_login(client, "25520003")
+    other_seller_id = user_id(client, other_seller)
+    with session_factory() as session:
+        product = session.get(models.Product, product_id)
+        product.status = "Sold"
+        transaction = models.Transaction(
+            product_id=product_id,
+            buyer_id=buyer_id,
+            amount=45000,
+            status="Completed",
+        )
+        session.add(transaction)
+        session.flush()
+        session.add_all(
+            [
+                models.TransactionEvent(
+                    transaction_id=transaction.transaction_id,
+                    actor_user_id=seller_id,
+                    event_type="SELLER_ACCEPTED",
+                    from_status="Pending",
+                    to_status="Accepted",
+                ),
+                models.TransactionEvent(
+                    transaction_id=transaction.transaction_id,
+                    actor_user_id=other_seller_id,
+                    event_type="SELLER_CONFIRMED",
+                    from_status="Accepted",
+                    to_status="Completed",
+                ),
+            ]
+        )
+        session.commit()
+        transaction_id = transaction.transaction_id
+
+    response = client.post(
+        f"/api/transactions/{transaction_id}/reviews",
+        headers=buyer_headers,
+        json={"rating": 5},
+    )
+    assert response.status_code == 409
+
+
+def test_historical_seller_remains_authorized_after_product_owner_changes(
+    client, buyer_headers, seller_headers, product_id, session_factory
+):
+    transaction_id = complete(client, buyer_headers, seller_headers, product_id)
+    replacement_seller = register_and_login(client, "25520003")
+    replacement_seller_id = user_id(client, replacement_seller)
+    historical_seller_id = user_id(client, seller_headers)
+    with session_factory() as session:
+        product = session.get(models.Product, product_id)
+        product.seller_id = replacement_seller_id
+        session.commit()
+
+    buyer_review = client.post(
+        f"/api/transactions/{transaction_id}/reviews",
+        headers=buyer_headers,
+        json={"rating": 5},
+    )
+    assert buyer_review.status_code == 201
+    assert buyer_review.json()["data"]["reviewee_id"] == historical_seller_id
+
+    replacement_review = client.post(
+        f"/api/transactions/{transaction_id}/reviews",
+        headers=replacement_seller,
+        json={"rating": 5},
+    )
+    assert replacement_review.status_code == 403
+
+    historical_review = client.post(
+        f"/api/transactions/{transaction_id}/reviews",
+        headers=seller_headers,
+        json={"rating": 4},
+    )
+    assert historical_review.status_code == 201
+    assert historical_review.json()["data"]["reviewee_id"] == user_id(
+        client, buyer_headers
+    )
 
 
 def test_review_is_blocked_before_completion_and_after_cancellation(
@@ -158,6 +493,7 @@ def test_historical_completed_transaction_without_confirmation_timestamps_is_eli
     buyer_id = client.get("/api/users/me", headers=buyer_headers).json()["data"]["user_id"]
     with session_factory() as session:
         product = session.get(models.Product, product_id)
+        seller_id = product.seller_id
         product.status = "Sold"
         transaction = models.Transaction(
             product_id=product_id,
@@ -168,6 +504,16 @@ def test_historical_completed_transaction_without_confirmation_timestamps_is_eli
             seller_confirmed_at=None,
         )
         session.add(transaction)
+        session.flush()
+        session.add(
+            models.TransactionEvent(
+                transaction_id=transaction.transaction_id,
+                actor_user_id=seller_id,
+                event_type="SELLER_ACCEPTED",
+                from_status="Pending",
+                to_status="Accepted",
+            )
+        )
         session.commit()
         transaction_id = transaction.transaction_id
 
@@ -221,6 +567,7 @@ def test_legacy_self_transaction_cannot_create_a_self_review(
     with session_factory() as session:
         product = session.get(models.Product, product_id)
         product.status = "Sold"
+        session.flush()
         transaction = models.Transaction(
             product_id=product_id,
             buyer_id=seller_id,
@@ -230,6 +577,16 @@ def test_legacy_self_transaction_cannot_create_a_self_review(
             seller_confirmed_at=None,
         )
         session.add(transaction)
+        session.flush()
+        session.add(
+            models.TransactionEvent(
+                transaction_id=transaction.transaction_id,
+                actor_user_id=seller_id,
+                event_type="SELLER_ACCEPTED",
+                from_status="Pending",
+                to_status="Accepted",
+            )
+        )
         session.commit()
         transaction_id = transaction.transaction_id
 
