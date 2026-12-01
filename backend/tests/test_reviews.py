@@ -52,14 +52,18 @@ def test_buyer_and_seller_can_review_each_other_after_completed(
     seller_reviews = client.get(f"/api/users/{seller_id}/reviews")
     buyer_reviews = client.get(f"/api/users/{buyer_id}/reviews")
     assert seller_reviews.status_code == buyer_reviews.status_code == 200
-    assert seller_reviews.json()["data"][0]["rating"] == 5
-    assert seller_reviews.json()["data"][0]["reviewer"]["user_id"] == buyer_id
-    assert seller_reviews.json()["data"][0]["direction"] == "received"
-    assert seller_reviews.json()["data"][0]["counterparty"]["user_id"] == buyer_id
-    assert buyer_reviews.json()["data"][0]["rating"] == 4
-    assert buyer_reviews.json()["data"][0]["reviewer"]["user_id"] == seller_id
-    assert buyer_reviews.json()["data"][0]["direction"] == "received"
-    assert buyer_reviews.json()["data"][0]["counterparty"]["user_id"] == seller_id
+    seller_received_review = next(
+        review for review in seller_reviews.json()["data"] if review["direction"] == "received"
+    )
+    buyer_received_review = next(
+        review for review in buyer_reviews.json()["data"] if review["direction"] == "received"
+    )
+    assert seller_received_review["rating"] == 5
+    assert seller_received_review["reviewer"]["user_id"] == buyer_id
+    assert seller_received_review["counterparty"]["user_id"] == buyer_id
+    assert buyer_received_review["rating"] == 4
+    assert buyer_received_review["reviewer"]["user_id"] == seller_id
+    assert buyer_received_review["counterparty"]["user_id"] == seller_id
 
     purchases = client.get("/api/transactions/purchases", headers=buyer_headers).json()["data"]
     sales = client.get("/api/transactions/sales", headers=seller_headers).json()["data"]

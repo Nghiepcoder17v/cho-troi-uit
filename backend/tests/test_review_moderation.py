@@ -661,6 +661,9 @@ def test_report_from_another_review_cannot_hide_target(
     session_factory,
 ):
     review_id = _create_review(client, buyer_headers, seller_headers, product_id)
+    with session_factory() as session:
+        session.get(models.Product, product_id).status = "Available"
+        session.commit()
     second_review_id = _create_review(
         client,
         buyer_headers,
@@ -930,7 +933,7 @@ def test_escalation_insert_failure_rolls_back_status_transition(
         report.assigned_moderator_user_id = moderator.user_id
         session.commit()
 
-        def fail_flush(_session):
+        def fail_flush():
             raise SQLAlchemyError("injected escalation insert failure")
 
         monkeypatch.setattr(session, "flush", fail_flush)

@@ -208,6 +208,10 @@ class ReviewMineOut(BaseModel):
     updated_at: datetime
 
 
+class ReviewCreatedOut(ReviewMineOut):
+    reviewee_id: int
+
+
 class ReviewOut(ReviewMineOut):
     transaction_id: int
     reviewer_id: int
@@ -885,7 +889,7 @@ class SellerReputationEnvelope(BaseModel):
 class ReviewEnvelope(BaseModel):
     status: str = "success"
     message: Optional[str] = None
-    data: ReviewMineOut
+    data: ReviewCreatedOut
 
 
 class ReviewListEnvelope(BaseModel):
