@@ -1,5 +1,6 @@
-export function PublicProfilePage({ userId, onBack, onViewProduct, favoriteIds, pendingFavoriteIds, onToggleFavorite }: {
+export function PublicProfilePage({ userId, currentUserId, onBack, onViewProduct, favoriteIds, pendingFavoriteIds, onToggleFavorite }: {
   userId: number;
+  currentUserId: number | null;
   onBack: () => void;
   onViewProduct: (product: Product) => void;
   favoriteIds: ReadonlySet<number>;
@@ -54,7 +55,7 @@ export function PublicProfilePage({ userId, onBack, onViewProduct, favoriteIds, 
     </section>
     <section className="public-profile-section account-card">
       <div className="section-heading"><div><p className="eyebrow">UY TÍN</p><h2>Đánh giá từ cộng đồng</h2></div><span className="result-count">{reviews.length}</span></div>
-      <ReviewList reviews={reviews} emptyText="Người dùng chưa nhận được đánh giá nào." />
+      <ReviewList reviews={reviews} emptyText="Người dùng chưa nhận được đánh giá nào." currentUserId={currentUserId} />
     </section>
   </main>;
 }

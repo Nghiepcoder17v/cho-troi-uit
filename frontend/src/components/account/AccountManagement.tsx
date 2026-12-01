@@ -8,15 +8,20 @@ export function OrderSummary({ item }: { item: TransactionHistory }) {
   </div>;
 }
 
-export function ProfileEditor({ user, onSave }: {
+export function ProfileEditor({ user, onSave, onEmailChangeRequested }: {
   user: User;
   onSave: (body: { full_name?: string; major?: string | null }) => Promise<User>;
+  onEmailChangeRequested: (message: string) => void;
 }) {
   const [fullName, setFullName] = useState(user.full_name);
   const [major, setMajor] = useState(user.major ?? "");
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
+  const [newEmail, setNewEmail] = useState("");
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [emailError, setEmailError] = useState("");
+  const [emailSaving, setEmailSaving] = useState(false);
 
   useEffect(() => {
     setFullName(user.full_name);
@@ -36,6 +41,22 @@ export function ProfileEditor({ user, onSave }: {
     }
   };
 
+  const submitEmailChange = async (event: FormEvent) => {
+    event.preventDefault();
+    setEmailSaving(true);
+    setEmailError("");
+    try {
+      await requestEmailChange({ current_password: currentPassword, new_email: newEmail });
+      onEmailChangeRequested(
+        "Đã gửi xác minh đến email mới. Email hiện tại được giữ nguyên cho đến khi xác minh; hãy đăng nhập lại.",
+      );
+    } catch (reason) {
+      setEmailError(reason instanceof Error ? reason.message : "Không thể yêu cầu đổi email");
+    } finally {
+      setEmailSaving(false);
+    }
+  };
+
   return <section className="account-section-content">
     <div className="account-card account-form-card">
       <div className="account-card-heading"><div><p className="eyebrow">THÔNG TIN CÁ NHÂN</p><h2>Hồ sơ của bạn</h2><p>Chỉ họ tên và ngành học có thể chỉnh sửa tại đây.</p></div></div>
@@ -46,9 +67,19 @@ export function ProfileEditor({ user, onSave }: {
           <label>Email UIT<input value={user.email} readOnly disabled /></label>
           <label>Mã số sinh viên<input value={user.student_id} readOnly disabled /></label>
         </div>
+        <p className="account-privacy-note">{user.email_verified ? "Email đã xác minh." : "Email chưa xác minh."}</p>
         {message && <p className="form-success" role="status">{message}</p>}
         {error && <p className="form-error" role="alert">{error}</p>}
         <button className="dark-button" type="submit" disabled={saving}>{saving ? "Đang lưu..." : "Lưu thay đổi"}</button>
+      </form>
+    </div>
+    <div className="account-card account-form-card">
+      <div className="account-card-heading"><div><p className="eyebrow">BẢO MẬT EMAIL</p><h2>Yêu cầu đổi email</h2><p>Email hiện tại chỉ được thay sau khi xác minh địa chỉ mới.</p></div></div>
+      <form className="account-form" onSubmit={(event) => void submitEmailChange(event)}>
+        <label>Email UIT mới<input required type="email" autoComplete="email" value={newEmail} onChange={(event) => setNewEmail(event.target.value)} placeholder="mssv@gm.uit.edu.vn" /></label>
+        <label>Mật khẩu hiện tại<input required type="password" autoComplete="current-password" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} /></label>
+        {emailError && <p className="form-error" role="alert">{emailError}</p>}
+        <button className="dark-button" type="submit" disabled={emailSaving}>{emailSaving ? "Đang gửi..." : "Gửi liên kết xác minh"}</button>
       </form>
     </div>
     <p className="account-privacy-note">Email UIT và mã số sinh viên được khóa để bảo vệ định danh tài khoản. Hai thông tin này không hiển thị trên trang cá nhân công khai.</p>
@@ -140,7 +171,7 @@ export function ManagedProductCard({ product, editing, onEdit, onUpdated, onErro
 }
 import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
-import { updateProduct } from "../../api";
+import { requestEmailChange, updateProduct } from "../../api";
 import type { Condition, Product, TransactionHistory, User } from "../../types";
 import { conditions, money } from "../../utils/format";
 import { ProductMediaGallery } from "../ProductMediaGallery";

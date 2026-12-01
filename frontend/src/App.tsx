@@ -1,14 +1,16 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { AppShell, type AppView } from "./components/AppShell";
 import { ProductDetailModal } from "./components/ProductDetailModal";
 import { CartDrawer } from "./components/CartDrawer";
 import { AuthModal } from "./components/AuthModal";
 import { AccountView } from "./pages/AccountPage";
+import { EmailVerificationPage } from "./pages/EmailVerificationPage";
 import { MarketPage } from "./pages/MarketPage";
 import { ExplorePage } from "./pages/ExplorePage";
 import { PublicProfilePage } from "./pages/PublicProfilePage";
 import { SellPage } from "./pages/SellPage";
 import { AdminControlsPage } from "./pages/AdminControlsPage";
+import { ReviewModerationPage } from "./pages/ReviewModerationPage";
 import {
   acceptTransaction,
   addFavorite,
@@ -33,9 +35,13 @@ import type { AdminRoleCode, Category, Condition, FavoriteItem, OrderAction, Pag
 import { useTheme } from "./hooks/useTheme";
 
 function App() {
+  const [showVerificationPage, setShowVerificationPage] = useState(
+    window.location.pathname === "/verify-email",
+  );
   const [user, setUser] = useState<User | null>(null);
   const [roleCodes, setRoleCodes] = useState<AdminRoleCode[]>([]);
   const isAdmin = roleCodes.includes("ADMIN");
+  const isModerator = isAdmin || roleCodes.includes("MODERATOR");
   const [view, setView] = useState<AppView>("market");
   const [publicProfileUserId, setPublicProfileUserId] = useState<number | null>(null);
   const [publicProfileReturnView, setPublicProfileReturnView] = useState<"market" | "explore" | "account" | "public-profile">("market");
@@ -72,6 +78,10 @@ function App() {
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [loadingProducts, setLoadingProducts] = useState(false);
+  const denyModerationAccess = useCallback((message: string) => {
+    setView("account");
+    setError(message);
+  }, []);
 
   const refreshProducts = async () => {
     setLoadingProducts(true);
@@ -134,15 +144,6 @@ function App() {
   }, []);
 
   useEffect(() => {
-    if (view === "admin" && user) {
-      void getMyPermissions().then((permissions) => {
-        setRoleCodes(permissions.role_codes);
-        if (!permissions.role_codes.includes("ADMIN")) setView("account");
-      }).catch(() => {
-        setRoleCodes([]);
-        setView("account");
-      });
-    }
     if (view === "explore") void refreshProducts();
     if (view === "account" && user) {
       void Promise.all([getMyProducts(), getPurchases(), getSales()]).then(([mine, bought, sold]) => {
@@ -153,6 +154,23 @@ function App() {
       void refreshFavorites().catch(() => undefined);
     }
   }, [view, user, category, page, submittedQuery, appliedCondition, appliedMinPrice, appliedMaxPrice, appliedSort]);
+
+  useEffect(() => {
+    if (view !== "admin" || !user) return;
+    let active = true;
+    void getMyPermissions().then((permissions) => {
+      if (!active) return;
+      setRoleCodes(permissions.role_codes);
+      if (!permissions.role_codes.includes("ADMIN")) {
+        denyModerationAccess("Bạn không có quyền truy cập khu vực quản trị.");
+      }
+    }).catch(() => {
+      if (!active) return;
+      setRoleCodes([]);
+      denyModerationAccess("Không thể xác minh quyền truy cập. Vui lòng đăng nhập lại.");
+    });
+    return () => { active = false; };
+  }, [view, user, denyModerationAccess]);
 
   const searchProducts = () => {
     const nextQuery = query.trim();
@@ -308,8 +326,33 @@ function App() {
     setError(logoutFailed ? "Không thể xác nhận đăng xuất với máy chủ. Hãy thử lại." : "");
   };
 
+  const handleSessionRevoked = (message: string) => {
+    localStorage.removeItem("cart");
+    setCart([]);
+    setFavorites([]);
+    setFavoritesError("");
+    setPendingFavoriteIds(new Set());
+    setPurchases([]);
+    setSales([]);
+    setMyProducts([]);
+    setUser(null);
+    setRoleCodes([]);
+    setView("market");
+    setPublicProfileUserId(null);
+    setShowCart(false);
+    setSelectedProduct(null);
+    setAuthMode("login");
+    setShowAuth(true);
+    setError("");
+    setNotice(message);
+  };
+
   const navigate = (nextView: AppView) => {
     if (nextView === "admin" && (!user || !isAdmin)) {
+      setView("account");
+      return;
+    }
+    if (nextView === "moderation" && (!user || !isModerator)) {
       setView("account");
       return;
     }
@@ -402,9 +445,17 @@ function App() {
 
   const favoriteIds = new Set(favorites.map((item) => item.product_id));
 
-  return (
+  return showVerificationPage
+    ? <EmailVerificationPage onLogin={() => {
+      window.history.replaceState(null, "", "/");
+      setShowVerificationPage(false);
+      setAuthMode("login");
+      setShowAuth(true);
+    }} />
+    : (
     <AppShell
       user={user}
+      isModerator={isModerator}
       isAdmin={isAdmin}
       view={view}
       mobileNavOpen={mobileNavOpen}
@@ -482,12 +533,19 @@ function App() {
         onViewFavorite={(productId) => void openFavoriteProduct(productId)}
         onBrowseMarketplace={() => setView("explore")}
         onRefreshFavorites={() => void refreshFavorites().catch(() => undefined)}
+        onSessionRevoked={handleSessionRevoked}
       />}
       {view === "account" && !user && <div className="empty-state account-empty">Đăng nhập để xem tài khoản của bạn.</div>}
+      {view === "moderation" && user && isModerator && <ReviewModerationPage
+        currentUserId={user.user_id}
+        onAccessDenied={denyModerationAccess}
+      />}
+      {view === "moderation" && (!user || !isModerator) && <div className="empty-state account-empty">Bạn không có quyền truy cập khu vực kiểm duyệt.</div>}
       {view === "admin" && user && isAdmin && <AdminControlsPage currentUserId={user.user_id} />}
       {view === "admin" && (!user || !isAdmin) && <div className="empty-state account-empty">Bạn không có quyền truy cập khu vực quản trị.</div>}
       {view === "public-profile" && publicProfileUserId !== null && <PublicProfilePage
         userId={publicProfileUserId}
+        currentUserId={user?.user_id ?? null}
         favoriteIds={favoriteIds}
         pendingFavoriteIds={pendingFavoriteIds}
         onToggleFavorite={(productId) => void toggleFavorite(productId)}
@@ -496,6 +554,7 @@ function App() {
       />}
       {selectedProduct && <ProductDetailModal
         product={selectedProduct}
+        currentUserId={user?.user_id ?? null}
         isFavorite={favoriteIds.has(selectedProduct.product_id)}
         favoriteBusy={pendingFavoriteIds.has(selectedProduct.product_id)}
         onToggleFavorite={() => void toggleFavorite(selectedProduct.product_id)}

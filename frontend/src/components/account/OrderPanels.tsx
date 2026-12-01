@@ -36,10 +36,11 @@ export function OrderCard({
   const sellerConfirmed = Boolean(item.seller_confirmed_at);
   const canCancel = item.status === "Pending" || item.status === "Accepted";
   const waitingForMe = role === "buyer" ? !buyerConfirmed : !sellerConfirmed;
+  const canAct = role === "buyer" || item.seller !== null;
   return <article className="order-card">
     <div className="order-card-heading">
       <span className="mini-image image-2">↗</span>
-      <div><strong>{item.product_title}</strong><small>{role === "buyer" ? `Người bán: ${item.seller.full_name}` : `Người mua: ${item.buyer.full_name}`}</small></div>
+      <div><strong>{item.product_title}</strong><small>{role === "buyer" ? `Người bán: ${item.seller?.full_name ?? "Chưa xác định"}` : `Người mua: ${item.buyer.full_name}`}</small></div>
       <b className={`status-pill status-${item.status.toLowerCase()}`}>{statusLabel[item.status] ?? item.status}</b>
     </div>
     <div className="order-meta"><span>{money.format(item.amount)}</span><span>#{item.transaction_id}</span></div>
@@ -47,12 +48,12 @@ export function OrderCard({
       Người mua: {buyerConfirmed ? "đã xác nhận" : "chưa xác nhận"} · Người bán: {sellerConfirmed ? "đã xác nhận" : "chưa xác nhận"}
     </p>}
     <div className="order-actions">
-      {role === "seller" && item.status === "Pending" && <>
+      {canAct && role === "seller" && item.status === "Pending" && <>
         <button type="button" className="dark-button" onClick={() => onAction(item.transaction_id, "accept")}>Chấp nhận</button>
         <button type="button" className="outline-button" onClick={() => onAction(item.transaction_id, "reject")}>Từ chối</button>
       </>}
-      {item.status === "Accepted" && waitingForMe && <button type="button" className="dark-button" onClick={() => onAction(item.transaction_id, "confirm-completion")}>Xác nhận đã hoàn tất</button>}
-      {canCancel && <button type="button" className="outline-button" onClick={() => onAction(item.transaction_id, "cancel")}>Hủy giao dịch</button>}
+      {canAct && item.status === "Accepted" && waitingForMe && <button type="button" className="dark-button" onClick={() => onAction(item.transaction_id, "confirm-completion")}>Xác nhận đã hoàn tất</button>}
+      {canAct && canCancel && <button type="button" className="outline-button" onClick={() => onAction(item.transaction_id, "cancel")}>Hủy giao dịch</button>}
       {item.status === "Accepted" && !waitingForMe && <small className="muted">Bạn đã xác nhận. Đang chờ bên còn lại.</small>}
     </div>
     <TransactionTimeline item={item} role={role} />
@@ -72,13 +73,17 @@ export function ReviewEditor({
   const [editing, setEditing] = useState(!item.my_review);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
-  const otherParty = role === "buyer" ? item.seller.full_name : item.buyer.full_name;
+  const otherParty = role === "buyer"
+    ? item.seller?.full_name
+    : item.seller ? item.buyer.full_name : undefined;
 
   useEffect(() => {
     setRating(item.my_review?.rating ?? 5);
     setComment(item.my_review?.comment ?? "");
     setEditing(!item.my_review);
   }, [item.my_review?.review_id, item.my_review?.updated_at]);
+
+  if (!otherParty) return <p className="muted" role="status">Chưa thể đánh giá vì chưa xác định được người bán lịch sử của giao dịch này.</p>;
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -147,9 +152,9 @@ function transactionEventActorLabel(
   if (!event.actor) return "Hệ thống";
 
   const myParty = role === "buyer" ? item.buyer : item.seller;
-  if (event.actor.user_id === myParty.user_id) return "Bạn";
+  if (myParty && event.actor.user_id === myParty.user_id) return "Bạn";
   if (event.actor.user_id === item.buyer.user_id) return `Người mua · ${event.actor.full_name}`;
-  if (event.actor.user_id === item.seller.user_id) return `Người bán · ${event.actor.full_name}`;
+  if (event.actor.user_id === item.seller?.user_id) return `Người bán · ${event.actor.full_name}`;
   return event.actor.full_name;
 }
 

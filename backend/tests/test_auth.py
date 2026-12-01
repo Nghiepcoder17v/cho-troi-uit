@@ -1,4 +1,4 @@
-from conftest import register_and_login
+from conftest import register_and_login, verify_last_email
 
 
 def reg(client, **over):
@@ -18,6 +18,7 @@ def test_register_success_hides_password(client):
     assert r.status_code == 201
     data = r.json()["data"]
     assert data["email"] == "25520001@gm.uit.edu.vn"
+    assert data["email_verified"] is False
     assert "password" not in data and "password_hash" not in data
 
 
@@ -58,6 +59,7 @@ def test_register_duplicate_returns_409(client):
 
 def test_login_sets_http_only_cookie_without_returning_token(client):
     reg(client)
+    verify_last_email(client)
     r = client.post("/api/auth/login", json={"email": "25520001@gm.uit.edu.vn", "password": "Matkhau123"})
     assert r.status_code == 200
     data = r.json()["data"]

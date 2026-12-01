@@ -27,10 +27,11 @@ export function CartPanel({ cart, onRemove, onCheckout, onBrowse }: {
   </section>;
 }
 
-export function AccountSettings({ theme, onToggleTheme, onSignOut }: {
+export function AccountSettings({ theme, onToggleTheme, onSignOut, onSessionRevoked }: {
   theme: "dark" | "light";
   onToggleTheme: () => void;
   onSignOut: () => void;
+  onSessionRevoked: (message: string) => void;
 }) {
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
@@ -56,7 +57,7 @@ export function AccountSettings({ theme, onToggleTheme, onSignOut }: {
     try {
       await changeMyPassword({ current_password: currentPassword, new_password: newPassword });
       setCurrentPassword(""); setNewPassword(""); setConfirmPassword("");
-      setMessage("Mật khẩu đã được thay đổi.");
+      onSessionRevoked("Mật khẩu đã thay đổi. Các phiên cũ đã bị thu hồi; hãy đăng nhập lại.");
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Không thể đổi mật khẩu");
     } finally { setSaving(false); }

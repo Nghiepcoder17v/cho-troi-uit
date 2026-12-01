@@ -55,8 +55,61 @@ class User(Base):
     password_hash = Column(String(100), nullable=False)
     full_name = Column(Unicode(100), nullable=False)
     major = Column(Unicode(50))
+    email_verified_at = Column(DateTime, nullable=True)
+    pending_email = Column(String(100), nullable=True)
+    session_version = Column(Integer, nullable=False, default=0)
     created_at = Column(DateTime, nullable=False, default=utcnow)
     updated_at = Column(DateTime, nullable=False, default=utcnow, onupdate=utcnow)
+
+    @property
+    def email_verified(self) -> bool:
+        return self.email_verified_at is not None
+
+
+class EmailVerificationToken(Base):
+    __tablename__ = "email_verification_tokens"
+    __table_args__ = (
+        CheckConstraint(
+            "purpose IN ('verify', 'change')",
+            name="CHK_EmailVerificationTokens_Purpose",
+        ),
+        CheckConstraint(
+            "expires_at > created_at",
+            name="CHK_EmailVerificationTokens_Expiration",
+        ),
+        Index(
+            "IX_EmailVerificationTokens_UserPurposeCreated",
+            "user_id",
+            "purpose",
+            desc("created_at"),
+        ),
+    )
+
+    token_id = Column(
+        BigInteger().with_variant(Integer, "sqlite"),
+        primary_key=True,
+        autoincrement=True,
+    )
+    user_id = Column(Integer, ForeignKey("users.user_id"), nullable=False)
+    token_hash = Column(String(64), nullable=False, unique=True)
+    target_email = Column(String(100), nullable=False)
+    purpose = Column(String(16), nullable=False)
+    created_at = Column(DateTime, nullable=False, default=utcnow)
+    expires_at = Column(DateTime, nullable=False)
+    consumed_at = Column(DateTime, nullable=True)
+    invalidated_at = Column(DateTime, nullable=True)
+
+
+class RateLimitBucket(Base):
+    __tablename__ = "rate_limit_buckets"
+    __table_args__ = (
+        CheckConstraint("request_count > 0", name="CHK_RateLimitBuckets_RequestCount"),
+        Index("IX_RateLimitBuckets_WindowStart", "window_start"),
+    )
+
+    bucket_key = Column(String(64), primary_key=True)
+    window_start = Column(DateTime, nullable=False)
+    request_count = Column(Integer, nullable=False)
 
 
 class Product(Base):

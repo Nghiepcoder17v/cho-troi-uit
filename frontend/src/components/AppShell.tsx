@@ -1,10 +1,11 @@
 import type { ReactNode } from "react";
 import type { User } from "../types";
 
-export type AppView = "market" | "explore" | "sell" | "account" | "admin" | "public-profile";
+export type AppView = "market" | "explore" | "sell" | "account" | "moderation" | "admin" | "public-profile";
 
 type AppShellProps = {
   user: User | null;
+  isModerator: boolean;
   isAdmin: boolean;
   view: AppView;
   mobileNavOpen: boolean;
@@ -22,7 +23,7 @@ type AppShellProps = {
 };
 
 export function AppShell({
-  user, isAdmin, view, mobileNavOpen, cartCount, notice, error, children,
+  user, isModerator, isAdmin, view, mobileNavOpen, cartCount, notice, error, children,
   onNavigate, onOpenLogin, onOpenCart, onToggleMenu, onCloseMenu, onClearNotice, onClearError,
 }: AppShellProps) {
   const navigate = (nextView: AppView) => {
@@ -40,6 +41,7 @@ export function AppShell({
         <button type="button" className={view === "explore" ? "active" : ""} aria-current={view === "explore" ? "page" : undefined} onClick={() => navigate("explore")}>Khám phá</button>
         <button type="button" className={view === "sell" ? "active" : ""} aria-current={view === "sell" ? "page" : undefined} onClick={() => navigate("sell")}>Đăng bán</button>
         {user && <button type="button" className={view === "account" ? "active" : ""} aria-current={view === "account" ? "page" : undefined} onClick={() => navigate("account")}>Tài khoản</button>}
+        {user && isModerator && <button type="button" className={view === "moderation" ? "active" : ""} aria-current={view === "moderation" ? "page" : undefined} onClick={() => navigate("moderation")}>Kiểm duyệt</button>}
         {user && isAdmin && <button type="button" className={view === "admin" ? "active" : ""} aria-current={view === "admin" ? "page" : undefined} onClick={() => navigate("admin")}>Quản trị</button>}
       </nav>
       <div className="header-actions">

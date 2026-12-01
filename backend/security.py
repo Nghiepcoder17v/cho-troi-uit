@@ -19,6 +19,8 @@ if not JWT_SECRET or len(JWT_SECRET) < 32:
     )
 JWT_ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "1440"))
+if ACCESS_TOKEN_EXPIRE_MINUTES < 1:
+    raise RuntimeError("ACCESS_TOKEN_EXPIRE_MINUTES must be positive")
 
 ACCESS_TOKEN_COOKIE_NAME = "access_token"
 
@@ -40,12 +42,13 @@ def verify_password(password: str, password_hash: str | None) -> bool:
         return False
 
 
-def create_access_token(user_id: int) -> str:
+def create_access_token(user_id: int, session_version: int = 0) -> str:
     now = datetime.now(timezone.utc)
     payload = {
         "sub": str(user_id),
         "iat": now,
         "exp": now + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES),
+        "ver": session_version,
     }
     return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
 
@@ -57,7 +60,7 @@ def _unauthorized(detail: str) -> HTTPException:
     )
 
 
-def get_current_user(
+def get_authenticated_user(
     request: Request,
     db: Session = Depends(get_db),
 ) -> models.User:
@@ -65,14 +68,35 @@ def get_current_user(
     if token is None:
         raise _unauthorized("Thiếu token xác thực")
     try:
-        payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
+        payload = jwt.decode(
+            token,
+            JWT_SECRET,
+            algorithms=[JWT_ALGORITHM],
+            options={"require": ["sub", "iat", "exp", "ver"]},
+        )
         user_id = int(payload["sub"])
-    except (jwt.PyJWTError, KeyError, ValueError):
+        session_version = int(payload["ver"])
+        if user_id < 1 or session_version < 0:
+            raise ValueError("Invalid token claims")
+    except (jwt.PyJWTError, KeyError, TypeError, ValueError):
         raise _unauthorized("Token không hợp lệ hoặc đã hết hạn")
     user = db.get(models.User, user_id)
     if user is None:
         raise _unauthorized("Tài khoản không tồn tại")
+    if user.session_version != session_version:
+        raise _unauthorized("Phiên đăng nhập đã bị thu hồi")
     return user
+
+
+def get_current_user(
+    current_user: models.User = Depends(get_authenticated_user),
+) -> models.User:
+    if not current_user.email_verified:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="EMAIL_NOT_VERIFIED",
+        )
+    return current_user
 
 
 def require_moderator(
