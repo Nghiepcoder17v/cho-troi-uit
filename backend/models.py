@@ -136,6 +136,12 @@ class Product(Base):
     seller = relationship("User")
     category = relationship("Category")
     moderation = relationship("ProductModeration", back_populates="product", uselist=False)
+    media = relationship(
+        "ProductMedia",
+        back_populates="product",
+        cascade="all",
+        passive_deletes=True,
+    )
 
     @property
     def moderation_status(self) -> str | None:
@@ -143,6 +149,69 @@ class Product(Base):
         if self.moderation is not None and self.moderation.is_held:
             return "Held"
         return None
+
+
+class ProductMedia(Base):
+    """Append-active product media metadata. Presigned URLs are never persisted."""
+
+    __tablename__ = "product_media"
+    __table_args__ = (
+        CheckConstraint(
+            "content_type IN ('image/jpeg', 'image/png', 'image/webp')",
+            name="CHK_ProductMedia_ContentType",
+        ),
+        CheckConstraint("size_bytes > 0", name="CHK_ProductMedia_Size"),
+        CheckConstraint("width > 0 AND height > 0", name="CHK_ProductMedia_Dimensions"),
+        CheckConstraint(
+            "lifecycle IN ('Active', 'PendingDeletion', 'Deleted')",
+            name="CHK_ProductMedia_Lifecycle",
+        ),
+        UniqueConstraint("object_key", name="UQ_ProductMedia_ObjectKey"),
+        Index("IX_ProductMedia_ProductLifecycleSort", "product_id", "lifecycle", "sort_order"),
+        Index(
+            "UX_ProductMedia_ProductSortActive",
+            "product_id",
+            "sort_order",
+            unique=True,
+            sqlite_where=text("lifecycle = 'Active'"),
+            mssql_where=text("lifecycle = 'Active'"),
+        ),
+        Index(
+            "UX_ProductMedia_ProductCoverActive",
+            "product_id",
+            unique=True,
+            sqlite_where=text("lifecycle = 'Active' AND is_cover = 1"),
+            mssql_where=text("lifecycle = 'Active' AND is_cover = 1"),
+        ),
+    )
+
+    media_id = Column(
+        BigInteger().with_variant(Integer, "sqlite"),
+        primary_key=True,
+        autoincrement=True,
+    )
+    product_id = Column(
+        Integer,
+        ForeignKey("products.product_id", name="FK_ProductMedia_Product", ondelete="NO ACTION"),
+        nullable=False,
+    )
+    uploader_user_id = Column(
+        Integer,
+        ForeignKey("users.user_id", name="FK_ProductMedia_Uploader", ondelete="NO ACTION"),
+        nullable=False,
+    )
+    object_key = Column(String(512), nullable=False)
+    content_type = Column(String(32), nullable=False)
+    size_bytes = Column(BigInteger, nullable=False)
+    width = Column(Integer, nullable=False)
+    height = Column(Integer, nullable=False)
+    sort_order = Column(Integer, nullable=False)
+    is_cover = Column(Boolean, nullable=False, default=False)
+    lifecycle = Column(String(16), nullable=False, default="Active")
+    alt_text = Column(Unicode(500), nullable=True)
+    created_at = Column(DateTime, nullable=False, default=utcnow)
+
+    product = relationship("Product", back_populates="media")
 
 
 class UserFavorite(Base):
@@ -621,6 +690,81 @@ event.listen(
         BEFORE DELETE ON review_report_escalations
         BEGIN
             SELECT RAISE(ABORT, 'Review report escalation history is append-only');
+        END;
+        """
+    ).execute_if(dialect="sqlite"),
+)
+
+
+class ReviewReportRelease(Base):
+    """Append-only audit history for moderator release transitions."""
+
+    __tablename__ = "review_report_releases"
+    __table_args__ = (
+        Index(
+            "IX_ReviewReportReleases_ReportCreated",
+            "report_id",
+            desc("created_at"),
+            desc("release_id"),
+        ),
+        Index(
+            "IX_ReviewReportReleases_ActorCreated",
+            "actor_user_id",
+            desc("created_at"),
+            desc("release_id"),
+        ),
+    )
+
+    release_id = Column(
+        BigInteger().with_variant(Integer, "sqlite"),
+        primary_key=True,
+        autoincrement=True,
+    )
+    report_id = Column(
+        BigInteger().with_variant(Integer, "sqlite"),
+        ForeignKey(
+            "review_reports.report_id",
+            name="FK_ReviewReportReleases_Report",
+            ondelete="NO ACTION",
+        ),
+        nullable=False,
+    )
+    actor_user_id = Column(
+        Integer,
+        ForeignKey(
+            "users.user_id",
+            name="FK_ReviewReportReleases_Actor",
+            ondelete="NO ACTION",
+        ),
+        nullable=False,
+    )
+    reason = Column(Unicode(1000), nullable=False)
+    created_at = Column(DateTime, nullable=False, default=utcnow)
+
+
+event.listen(
+    ReviewReportRelease.__table__,
+    "after_create",
+    DDL(
+        """
+        CREATE TRIGGER TR_ReviewReportReleases_BlockUpdate
+        BEFORE UPDATE ON review_report_releases
+        BEGIN
+            SELECT RAISE(ABORT, 'Review report release history is append-only');
+        END;
+        """
+    ).execute_if(dialect="sqlite"),
+)
+
+event.listen(
+    ReviewReportRelease.__table__,
+    "after_create",
+    DDL(
+        """
+        CREATE TRIGGER TR_ReviewReportReleases_BlockDelete
+        BEFORE DELETE ON review_report_releases
+        BEGIN
+            SELECT RAISE(ABORT, 'Review report release history is append-only');
         END;
         """
     ).execute_if(dialect="sqlite"),

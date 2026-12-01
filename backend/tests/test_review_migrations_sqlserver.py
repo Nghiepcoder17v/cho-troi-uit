@@ -550,3 +550,51 @@ def test_identity_security_migration_adds_shared_state_and_preserves_legacy_user
             )
         ).scalars().all()
         assert set(tables) == {"EMAIL_VERIFICATION_TOKENS", "RATE_LIMIT_BUCKETS"}
+
+
+def test_phase3_migration_adds_append_only_release_and_product_media(
+    review_engine: sa.Engine,
+):
+    with review_engine.connect() as connection:
+        tables = connection.execute(
+            sa.text(
+                """
+                SELECT name FROM sys.tables
+                WHERE name IN ('REVIEW_REPORT_RELEASES', 'PRODUCT_MEDIA')
+                """
+            )
+        ).scalars().all()
+        assert set(tables) == {"REVIEW_REPORT_RELEASES", "PRODUCT_MEDIA"}
+
+        triggers = connection.execute(
+            sa.text(
+                """
+                SELECT name FROM sys.triggers
+                WHERE name IN (
+                    'TR_ReviewReportReleases_BlockUpdate',
+                    'TR_ReviewReportReleases_BlockDelete'
+                )
+                """
+            )
+        ).scalars().all()
+        assert set(triggers) == {
+            "TR_ReviewReportReleases_BlockUpdate",
+            "TR_ReviewReportReleases_BlockDelete",
+        }
+
+        indexes = connection.execute(
+            sa.text(
+                """
+                SELECT name FROM sys.indexes
+                WHERE object_id = OBJECT_ID(N'dbo.PRODUCT_MEDIA')
+                  AND name IN (
+                    'UX_ProductMedia_ProductSortActive',
+                    'UX_ProductMedia_ProductCoverActive'
+                  )
+                """
+            )
+        ).scalars().all()
+        assert set(indexes) == {
+            "UX_ProductMedia_ProductSortActive",
+            "UX_ProductMedia_ProductCoverActive",
+        }

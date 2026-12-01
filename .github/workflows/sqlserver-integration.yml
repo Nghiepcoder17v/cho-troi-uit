@@ -7,7 +7,7 @@ on:
       - "database_scripts/**"
       - ".github/workflows/sqlserver-integration.yml"
   push:
-    branches: [main]
+    branches: [main, feat/phase3-product-media-lifecycle]
     paths:
       - "backend/**"
       - "database_scripts/**"
@@ -191,6 +191,18 @@ jobs:
           set -euo pipefail
           container_id="${{ job.services.sqlserver.id }}"
           migration="database_scripts/migrations/20261201_identity_security.sql"
+          docker cp "$migration" "$container_id:/tmp/$(basename "$migration")"
+          docker exec "$container_id" /opt/mssql-tools18/bin/sqlcmd \
+            -S localhost -U sa -P "$MSSQL_SA_PASSWORD" -C -b \
+            -d ChoTroUIT_DB6A_Test -i "/tmp/$(basename "$migration")"
+
+      - name: Apply Phase 3 moderation audit and product media migration
+        env:
+          MSSQL_SA_PASSWORD: ${{ format('UIT-CI-{0}-Aa9!', github.run_id) }}
+        run: |
+          set -euo pipefail
+          container_id="${{ job.services.sqlserver.id }}"
+          migration="database_scripts/migrations/20261202_phase3_moderation_release_media.sql"
           docker cp "$migration" "$container_id:/tmp/$(basename "$migration")"
           docker exec "$container_id" /opt/mssql-tools18/bin/sqlcmd \
             -S localhost -U sa -P "$MSSQL_SA_PASSWORD" -C -b \

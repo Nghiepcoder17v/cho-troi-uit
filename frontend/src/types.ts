@@ -94,6 +94,14 @@ export interface ReviewEscalation {
   is_legacy: boolean;
 }
 
+export interface ReviewRelease {
+  release_id: number;
+  report_id: number;
+  actor_user_id: number;
+  reason: string;
+  created_at: string;
+}
+
 export interface ReviewModerationReportDetail extends ReviewModerationQueueItem {
   review: {
     review_id: number;
@@ -114,6 +122,7 @@ export interface ReviewModerationReportDetail extends ReviewModerationQueueItem 
   };
   moderation: { status: "Visible" | "Hidden" };
   actions: ReviewModerationAction[];
+  releases: ReviewRelease[];
 }
 
 export interface ReviewModerationDetail {
@@ -125,6 +134,7 @@ export interface ReviewModerationDetail {
   reports: ReviewModerationQueueItem[];
   actions: ReviewModerationAction[];
   escalations: ReviewEscalation[];
+  releases: ReviewRelease[];
 }
 
 export interface ReviewReportEnvelope {

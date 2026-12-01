@@ -123,6 +123,8 @@ export function ManagedProductCard({ product, editing, onEdit, onUpdated, onErro
   const [price, setPrice] = useState(String(product.price));
   const [condition, setCondition] = useState<Condition>(product.condition);
   const [saving, setSaving] = useState(false);
+  const [mediaUploading, setMediaUploading] = useState(false);
+  const [mediaError, setMediaError] = useState("");
 
   useEffect(() => {
     setTitle(product.title); setDescription(product.description ?? "");
@@ -149,6 +151,67 @@ export function ManagedProductCard({ product, editing, onEdit, onUpdated, onErro
     } finally { setSaving(false); }
   };
 
+  const uploadMedia = async (files: FileList | null) => {
+    if (!files?.length) return;
+    setMediaUploading(true);
+    setMediaError("");
+    try {
+      for (const file of Array.from(files).slice(0, Math.max(0, 8 - (product.media?.length ?? 0)))) {
+        if (file.size > 10 * 1024 * 1024) throw new Error("Mỗi ảnh tối đa 10 MiB.");
+        await uploadProductMedia(product.product_id, file);
+      }
+      await onUpdated();
+    } catch (reason) {
+      setMediaError(reason instanceof Error ? reason.message : "Không thể tải ảnh");
+    } finally {
+      setMediaUploading(false);
+    }
+  };
+
+  const removeMedia = async (mediaId: number) => {
+    setMediaUploading(true);
+    setMediaError("");
+    try {
+      await deleteProductMedia(product.product_id, mediaId);
+      await onUpdated();
+    } catch (reason) {
+      setMediaError(reason instanceof Error ? reason.message : "Không thể xóa ảnh");
+    } finally {
+      setMediaUploading(false);
+    }
+  };
+
+  const makeCover = async (mediaId: number) => {
+    setMediaUploading(true);
+    setMediaError("");
+    try {
+      await setProductMediaCover(product.product_id, mediaId);
+      await onUpdated();
+    } catch (reason) {
+      setMediaError(reason instanceof Error ? reason.message : "Không thể đặt ảnh đại diện");
+    } finally {
+      setMediaUploading(false);
+    }
+  };
+
+  const moveMedia = async (mediaId: number, direction: -1 | 1) => {
+    const ordered = [...(product.media ?? [])].sort((a, b) => a.sort_order - b.sort_order);
+    const index = ordered.findIndex((item) => item.media_id === mediaId);
+    const target = index + direction;
+    if (index < 0 || target < 0 || target >= ordered.length) return;
+    [ordered[index], ordered[target]] = [ordered[target], ordered[index]];
+    setMediaUploading(true);
+    setMediaError("");
+    try {
+      await reorderProductMedia(product.product_id, ordered.map((item) => item.media_id));
+      await onUpdated();
+    } catch (reason) {
+      setMediaError(reason instanceof Error ? reason.message : "Không thể sắp xếp ảnh");
+    } finally {
+      setMediaUploading(false);
+    }
+  };
+
   return <article className="managed-product-card">
     <div className="managed-product-summary">
       <div className={"mini-image image-" + (product.product_id % 4)}><ProductMediaGallery media={product.media} productId={product.product_id} productTitle={product.title} fallbackGlyph={["⌨", "◒", "▤", "✦"][product.product_id % 4]} mode="thumbnail" /></div>
@@ -165,13 +228,37 @@ export function ManagedProductCard({ product, editing, onEdit, onUpdated, onErro
       <label>Tiêu đề<input required minLength={1} maxLength={200} value={title} onChange={(event) => setTitle(event.target.value)} /></label>
       <div className="two-fields"><label>Giá bán (VND)<input required type="number" min="0" max="99999999.99" step="0.01" value={price} onChange={(event) => setPrice(event.target.value)} /></label><label>Tình trạng<select value={condition} onChange={(event) => setCondition(event.target.value as Condition)}>{conditions.map((item) => <option key={item}>{item}</option>)}</select></label></div>
       <label>Mô tả<textarea rows={3} value={description} onChange={(event) => setDescription(event.target.value)} /></label>
+      <div className="managed-product-media">
+        <label>Ảnh sản phẩm <input type="file" accept="image/jpeg,image/png,image/webp" multiple disabled={mediaUploading || (product.media?.length ?? 0) >= 8} onChange={(event) => void uploadMedia(event.target.files)} /></label>
+        {mediaError && <p className="form-error" role="alert">{mediaError}</p>}
+        {mediaUploading && <p className="muted" role="status">Đang xử lý ảnh...</p>}
+        {(product.media ?? []).length > 0 && <div className="managed-product-media-list">
+          {[...(product.media ?? [])].sort((a, b) => a.sort_order - b.sort_order).map((media, index, ordered) => <div key={media.media_id} className="managed-product-media-item">
+            <img src={media.url} alt={media.alt_text ?? "Ảnh sản phẩm"} loading="lazy" />
+            <span>{media.is_cover ? "Ảnh đại diện" : `Ảnh ${index + 1}`}</span>
+            <div>
+              <button type="button" className="outline-button" disabled={mediaUploading || media.is_cover} onClick={() => void makeCover(media.media_id)}>Đặt cover</button>
+              <button type="button" className="outline-button" disabled={mediaUploading || index === 0} onClick={() => void moveMedia(media.media_id, -1)}>Lên</button>
+              <button type="button" className="outline-button" disabled={mediaUploading || index === ordered.length - 1} onClick={() => void moveMedia(media.media_id, 1)}>Xuống</button>
+              <button type="button" className="danger-outline-button" disabled={mediaUploading} onClick={() => void removeMedia(media.media_id)}>Xóa</button>
+            </div>
+          </div>)}
+        </div>}
+      </div>
       <button type="submit" className="dark-button" disabled={saving}>{saving ? "Đang lưu..." : "Lưu tin đăng"}</button>
     </form>}
   </article>;
 }
 import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
-import { requestEmailChange, updateProduct } from "../../api";
+import {
+  deleteProductMedia,
+  reorderProductMedia,
+  requestEmailChange,
+  setProductMediaCover,
+  updateProduct,
+  uploadProductMedia,
+} from "../../api";
 import type { Condition, Product, TransactionHistory, User } from "../../types";
 import { conditions, money } from "../../utils/format";
 import { ProductMediaGallery } from "../ProductMediaGallery";

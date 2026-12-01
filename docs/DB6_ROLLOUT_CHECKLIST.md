@@ -29,6 +29,7 @@ The migration inventory and dependency order are:
 | 8 | `database_scripts/migrations/20261113_db6d_role_assignment_events.sql` (DB-6D) | Requires DB-6C `ROLES` and `USER_ROLE_ASSIGNMENTS`. |
 | 9 | `database_scripts/migrations/20261120_review_moderation.sql` | Requires `USERS` and `REVIEWS`; creates review report, visibility, and action history objects. One-shot: aborts if its tables or trigger names already exist. |
 | 10 | `database_scripts/migrations/20261121_review_escalation_history.sql` | Requires review moderation's `REVIEW_REPORTS`; one-shot, creates escalation history, backfills unresolved legacy escalations, then clears escalation-as-final-resolution metadata. |
+| 11 | `database_scripts/migrations/20261202_phase3_moderation_release_media.sql` | Adds append-only review release history and product media lifecycle tables. Idempotent table guards are used; verify both objects and triggers before application deployment. |
 | SQLite-only | `database_scripts/migrations/20261121_review_escalation_history.sqlite.sql` | SQLite counterpart; do not run against SQL Server. |
 | Separate DWH | `database_scripts/migrations/20261111_dwh_product_scd2.sql` | Run once against an existing legacy `ChoTroUIT_DWH.dbo.dim_product` after it has been initialized and backed up. It is not an OLTP migration. A fresh DWH created with the current ETL schema does not need this upgrade. |
 
