@@ -1,4 +1,7 @@
 -- Chợ Trời UIT: append-only escalation history for review reports.
+SET QUOTED_IDENTIFIER ON;
+SET NOCOUNT ON;
+SET XACT_ABORT ON;
 SET NOCOUNT ON;
 SET XACT_ABORT ON;
 
