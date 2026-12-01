@@ -5,6 +5,7 @@
 -- REVIEW_MODERATION_ACTIONS. Trigger management and maintenance operations are outside
 -- normal application authorization and require database-administrator control.
 -- Database owners/sysadmins can perform maintenance that bypasses normal application controls.
+SET QUOTED_IDENTIFIER ON;
 SET NOCOUNT ON;
 SET XACT_ABORT ON;
 
