@@ -1,230 +1,191 @@
 <div align="center">
 
-# 🛒 Chợ Trời UIT
+<a href="https://github.com/Nghiepcoder17v/cho-troi-uit">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Nghiepcoder17v/Nghiepcoder17v/main/assets/card-cho-troi-uit-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/Nghiepcoder17v/Nghiepcoder17v/main/assets/card-cho-troi-uit-light.svg">
+  <img alt="Chợ Trời UIT — UIT student marketplace and end-to-end data pipeline" src="https://raw.githubusercontent.com/Nghiepcoder17v/Nghiepcoder17v/main/assets/card-cho-troi-uit-light.svg" width="900">
+</picture>
+</a>
 
-**Marketplace C2C dành cho sinh viên UIT, kèm hệ thống phân tích dữ liệu (ETL + Data Warehouse)**
-
-*A student-to-student marketplace for UIT, backed by an incremental ETL pipeline and a Star-Schema Data Warehouse.*
-
-[![CI](https://github.com/Nghiepcoder17v/cho-troi-uit/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Nghiepcoder17v/cho-troi-uit/actions/workflows/ci.yml)
-![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
-![FastAPI](https://img.shields.io/badge/FastAPI-009688?logo=fastapi&logoColor=white)
-![React](https://img.shields.io/badge/React%2019-61DAFB?logo=react&logoColor=black)
-![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?logo=typescript&logoColor=white)
-![SQL Server](https://img.shields.io/badge/SQL%20Server-CC2927?logo=microsoftsqlserver&logoColor=white)
-![Docker](https://img.shields.io/badge/Docker%20Compose-2496ED?logo=docker&logoColor=white)
-
-<!-- TODO: thêm ảnh chụp màn hình hoặc GIF demo tại đây -->
-<!-- ![Demo](docs/assets/demo.png) -->
+[![CI](https://img.shields.io/github/actions/workflow/status/Nghiepcoder17v/cho-troi-uit/ci.yml?branch=main&style=flat-square&logo=githubactions&logoColor=white&label=CI)](https://github.com/Nghiepcoder17v/cho-troi-uit/actions/workflows/ci.yml)
+![Python](https://img.shields.io/badge/Python-3.12-3776AB?style=flat-square&logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-009688?style=flat-square&logo=fastapi&logoColor=white)
+![React](https://img.shields.io/badge/React-19-20232A?style=flat-square&logo=react&logoColor=61DAFB)
+![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?style=flat-square&logo=typescript&logoColor=white)
+![SQL Server](https://img.shields.io/badge/SQL%20Server-CC2927?style=flat-square&logo=microsoftsqlserver&logoColor=white)
+![Docker](https://img.shields.io/badge/Docker%20Compose-2496ED?style=flat-square&logo=docker&logoColor=white)
 
 </div>
 
----
+A student-to-student marketplace built for the **UIT community**, paired with an end-to-end data engineering pipeline. The project connects a transactional application (OLTP) to a Star Schema Data Warehouse and a set of SQL analytics.
 
-## Tổng quan
+🇻🇳 *Chợ Trời UIT giúp sinh viên UIT đăng bán, tìm mua và trao đổi đồ cũ; đồng thời là dự án thực hành Backend, Data Engineering và phân tích dữ liệu.*
 
-Chợ Trời UIT cho phép sinh viên Trường ĐH Công nghệ Thông tin – ĐHQG-HCM **đăng bán, tìm mua và trao đổi đồ cũ** một cách an toàn, minh bạch. Mỗi giao dịch đi qua quy trình hai bên xác nhận và kết thúc bằng đánh giá hai chiều để xây dựng uy tín.
+## What it does
 
-Điểm khác biệt của dự án là **luồng dữ liệu phân tích đi kèm**: dữ liệu nghiệp vụ (OLTP) được ETL tăng dần sang Data Warehouse dạng Star Schema để trả lời các câu hỏi như *ngành nào mua nhiều thiết bị IT nhất*, *giáo trình bán chạy vào tháng nào*, *bao lâu thì một món đồ được bán*.
+- **Campus marketplace:** UIT email registration and verification, product listings, product images, saved products, and buyer-to-seller purchase requests.
+- **Transaction workflow:** sellers accept or reject requests; both parties confirm completion before a transaction becomes eligible for reviews.
+- **Trust and moderation:** two-way reviews, review reports, moderation workflows, and separate `MODERATOR` / `ADMIN` permissions with role-assignment history.
+- **Account security:** bcrypt password hashing, JWT sessions in `HttpOnly` / `Secure` / `SameSite=Lax` cookies, email verification, session revocation, and database-backed rate limiting.
 
-> **TL;DR (EN):** Full-stack C2C marketplace (React + FastAPI + SQL Server) with a transaction state machine, bilateral reviews, moderation and role-based admin controls, plus a Data Engineering track: incremental, idempotent ETL → Star-Schema DWH with SCD Type 2, scheduled runs, run logs and SQL analytics. 160+ automated tests and a 3-job CI pipeline.
+## Data engineering
 
-## Điểm nổi bật
+The data pipeline moves operational data into an analytical warehouse:
 
-| | |
-|---|---|
-| **Quy trình giao dịch chặt chẽ** | Máy trạng thái `Available → Reserved → Accepted → Completed → Sold`; một sản phẩm chỉ có một giao dịch đang mở; hai bên xác nhận riêng biệt. |
-| **Uy tín hai chiều** | Chỉ giao dịch `Completed` mới được đánh giá. |
-| **Kiểm duyệt & phân quyền** | Báo cáo tin đăng, hàng đợi moderation, vai trò `MODERATOR`/`ADMIN` có audit log cấp/thu hồi quyền. |
-| **Bảo mật** | bcrypt, JWT trong cookie `HttpOnly` + `Secure` + `SameSite=Lax`, kiểm tra `Origin`, danh tính buyer/seller lấy từ phiên đăng nhập, chỉ chấp nhận email `@gm.uit.edu.vn`. |
-| **ETL tăng dần, idempotent** | Extract theo `updated_at` + watermark, cửa sổ overlap 5 phút, load dimension trước fact trong transaction, ghi lại dòng bị từ chối và lịch sử mỗi lần chạy. |
-| **Data Warehouse** | Star Schema (`dim_user`, `dim_product`, `dim_date`, `fact_transactions`), `dim_product` theo **SCD Type 2**. |
-| **Chất lượng kỹ thuật** | 160+ test (Pytest), Ruff, TypeScript build, GitHub Actions 3 job độc lập, SQL Server integration test trên database cô lập. |
-| **Triển khai** | Docker Compose một lệnh: Nginx + FastAPI + SQL Server + ETL/scheduler. |
+`SQL Server OLTP → Incremental Python ETL → Star Schema DWH → SQL Analytics`
 
-## Kiến trúc
+- **Incremental extraction:** per-table watermarks with a five-minute overlap window to account for late updates.
+- **Reliable loading:** idempotent upserts; dimension/fact loading and watermark updates share a DWH transaction.
+- **Historical modeling:** `dim_product` uses **SCD Type 2** to preserve product attributes over time. `dim_user` and `dim_date` use Type 1 behavior.
+- **Data quality and observability:** rejected rows are retained for inspection, source-to-warehouse counts are reconciled, and every ETL run is recorded.
+- **Scheduled execution:** optional scheduler with bounded retries, exponential backoff, and a SQL Server application lock to prevent overlapping runs.
+
+### SQL analytics
+
+Run `python data_pipeline/run_analytics.py --list` to see the available queries.
+
+| Query | Business question |
+| --- | --- |
+| `top3_majors_it` | Which majors buy the most IT equipment? |
+| `books_peak_month` | When do textbook transactions peak? |
+| `days_to_sell_by_category` | How long do products take to sell by category? |
+| `seller_pareto` | How concentrated are sales among sellers? |
+| `listing_sell_through_by_category` | What proportion of listings sell in each category? |
+
+## Architecture
 
 ```mermaid
 flowchart LR
-    FE["React + TypeScript"] -->|REST API| API["FastAPI"]
-    API --> ORM["SQLAlchemy"]
-    ORM --> OLTP[("SQL Server<br/>OLTP")]
-    OLTP -->|"Incremental extract"| ETL["Python ETL"]
-    ETL -->|"Transform & load"| DWH[("SQL Server<br/>Data Warehouse")]
-    DWH --> REPORTS["SQL Analytics"]
+    FE["React + TypeScript"] --> N["Nginx"]
+    N --> API["FastAPI"]
+    API --> OLTP[("SQL Server · OLTP")]
+    OLTP --> ETL["Python ETL"]
+    ETL --> DWH[("SQL Server · Star Schema DWH")]
+    DWH --> A["SQL Analytics"]
 ```
 
-**Vòng đời giao dịch**
+## Tech stack
 
-```mermaid
-flowchart TD
-    A["Available"] -->|"Buyer gửi yêu cầu"| B["Reserved / Pending"]
-    B -->|"Seller chấp nhận"| D["Accepted"]
-    B -->|"Từ chối / Huỷ"| X["Cancelled"]
-    D -->|"Một bên huỷ"| X
-    D -->|"Hai bên xác nhận"| E["Completed"]
-    X -->|"Mở bán lại"| A
-    E --> F["Sold"]
-    E --> G["Đánh giá hai chiều"]
-```
+![Python](https://img.shields.io/badge/Python-3776AB?style=flat-square&logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-009688?style=flat-square&logo=fastapi&logoColor=white)
+![SQLAlchemy](https://img.shields.io/badge/SQLAlchemy-D71F00?style=flat-square&logo=sqlalchemy&logoColor=white)
+![SQL Server](https://img.shields.io/badge/SQL%20Server-CC2927?style=flat-square&logo=microsoftsqlserver&logoColor=white)
+![Pandas](https://img.shields.io/badge/Pandas-150458?style=flat-square&logo=pandas&logoColor=white)
+![React](https://img.shields.io/badge/React-20232A?style=flat-square&logo=react&logoColor=61DAFB)
+![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?style=flat-square&logo=typescript&logoColor=white)
+![Vite](https://img.shields.io/badge/Vite-646CFF?style=flat-square&logo=vite&logoColor=white)
+![Docker](https://img.shields.io/badge/Docker-2496ED?style=flat-square&logo=docker&logoColor=white)
+![GitHub Actions](https://img.shields.io/badge/GitHub%20Actions-2088FF?style=flat-square&logo=githubactions&logoColor=white)
 
-Thanh toán và bàn giao hàng do hai bên tự thoả thuận bên ngoài nền tảng.
+**Focus areas:** REST APIs · authentication · transaction workflows · SQL Server · dimensional modeling · incremental ETL · data quality · SQL analytics
 
-## Báo cáo phân tích
+## Getting started
 
-Chạy bằng `python data_pipeline/run_analytics.py --list`:
+### Run with Docker Compose
 
-| Truy vấn | Câu hỏi trả lời |
-|---|---|
-| `top3_majors_it` | Top 3 ngành mua thiết bị IT nhiều nhất |
-| `books_peak_month` | Tháng cao điểm giao dịch giáo trình |
-| `days_to_sell_by_category` | Thời gian bán và mức giảm giá theo danh mục |
-| `seller_pareto` | Mức độ tập trung doanh thu theo người bán (Pareto) |
-| `listing_sell_through_by_category` | Tỷ lệ bán thành công theo danh mục |
-
-## Công nghệ
-
-| Lớp | Công nghệ |
-|---|---|
-| Frontend | React 19, TypeScript, Vite 6 |
-| Backend | Python 3.12, FastAPI, Pydantic, SQLAlchemy, Uvicorn |
-| Cơ sở dữ liệu | Microsoft SQL Server, pyodbc (ODBC Driver 18) |
-| Data Engineering | Python, Pandas, NumPy, ETL tăng dần, SCD Type 2 |
-| Bảo mật | JWT, bcrypt, HttpOnly cookie |
-| Chất lượng & DevOps | Pytest, Ruff, GitHub Actions, Docker, Docker Compose, Nginx |
-
-## Chạy nhanh với Docker
-
-Yêu cầu: Docker Desktop.
+**Requirements:** Docker Desktop with Docker Compose v2 or later. Allow at least 4 GB of memory for Docker Desktop.
 
 ```powershell
 git clone https://github.com/Nghiepcoder17v/cho-troi-uit.git
 cd cho-troi-uit
-Copy-Item .env.compose.example .env.compose   # đặt MSSQL_SA_PASSWORD và JWT_SECRET
+
+Copy-Item .env.compose.example .env.compose
+```
+
+Edit `.env.compose` and set a strong `MSSQL_SA_PASSWORD` and a `JWT_SECRET` (at least 32 characters). Generate a secret with:
+
+```powershell
+python -c "import secrets; print(secrets.token_urlsafe(32))"
+```
+
+Build and start the application:
+
+```powershell
 docker compose --env-file .env.compose up --build
 ```
 
-Mở **http://localhost:8080**. Chạy ETL và analytics thủ công:
+Open **http://localhost:8080**.
+
+Run the data tools when needed:
 
 ```powershell
+# Initial or incremental ETL run
 docker compose --env-file .env.compose --profile tools run --rm etl
+
+# Run SQL analytics
 docker compose --env-file .env.compose --profile tools run --rm analytics
+
+# Enable scheduled ETL
+docker compose --env-file .env.compose --profile automation up -d etl-scheduler
 ```
 
-Bật ETL định kỳ: `docker compose --env-file .env.compose --profile automation up -d etl-scheduler`
+See [Docker Compose setup](docs/DOCKER_COMPOSE.md) and [ETL automation](docs/ETL_AUTOMATION.md) for configuration and operational details.
 
-> ⚠️ Cấu hình Docker dùng tài khoản `sa`, **chỉ dành cho local/dev**. Production cần application principal riêng (không thuộc `sysadmin`/`db_owner`). Xem [DB6 rollout checklist](docs/DB6_ROLLOUT_CHECKLIST.md).
+> **Local development only:** the sample Compose configuration uses SQL Server's `sa` account. A production deployment should use a dedicated least-privilege application principal. Review the [DB6 rollout checklist](docs/DB6_ROLLOUT_CHECKLIST.md) before upgrading an existing database.
 
-Chi tiết: [docs/DOCKER_COMPOSE.md](docs/DOCKER_COMPOSE.md).
+## Quality checks
 
-## Chạy local (không dùng Docker)
+GitHub Actions runs three independent jobs:
 
-**Yêu cầu:** Python 3.12+, Node.js 20+, SQL Server 2016+ (hoặc Express), ODBC Driver 18 for SQL Server.
+- **Backend:** Ruff linting and Pytest.
+- **Data pipeline:** Ruff linting and Pytest.
+- **Frontend:** TypeScript validation and Vite production build.
+
+For manual checks, install the development dependencies and run each suite from its project directory:
 
 ```powershell
-# 1. Môi trường Python
-python -m venv .venv
-./.venv/Scripts/Activate.ps1
 python -m pip install -r backend/requirements-dev.txt -r data_pipeline/requirements-dev.txt
 
-# 2. Cấu hình (điền DATABASE_URL, DWH_DATABASE_URL, JWT_SECRET)
-Copy-Item .env.example .env
-python -c "import secrets; print(secrets.token_urlsafe(32))"   # tạo JWT_SECRET
+Set-Location backend
+python -m ruff check .
+python -m pytest -v
+
+Set-Location ../data_pipeline
+python -m ruff check .
+python -m pytest -v
+
+Set-Location ../frontend
+npm ci
+npm run build
 ```
 
-```sql
-CREATE DATABASE ChoTroUIT;
-CREATE DATABASE ChoTroUIT_DWH;
-```
+SQL Server integration tests are maintained separately and use dedicated test databases. Read [SQL Server integration testing](docs/SQLSERVER_INTEGRATION_TESTING.md) before running them.
 
-```powershell
-# 3. Khởi tạo schema (chỉ trên database MỚI)
-sqlcmd -S localhost -d ChoTroUIT -E -i database_scripts/01_init_schema.sql
-sqlcmd -S localhost -d ChoTroUIT -E -i database_scripts/02_seed_reference_data.sql
-
-# 4. Backend  ->  http://localhost:8000/docs
-Set-Location backend; uvicorn main:app --reload
-
-# 5. Frontend (terminal khác)  ->  http://localhost:5173
-Set-Location frontend; npm ci; npm run dev
-
-# 6. ETL (từ thư mục gốc)
-python data_pipeline/run_etl.py
-```
-
-> ⚠️ `01_init_schema.sql` **drop và tạo lại bảng**. Với database đã có dữ liệu, hãy backup và áp dụng đúng file trong `database_scripts/migrations/`.
-
-<details>
-<summary><b>Tuỳ chọn ETL & exit code</b></summary>
-
-```powershell
-python data_pipeline/run_etl.py --full-refresh        # nạp lại toàn bộ
-python data_pipeline/run_etl.py --overlap-minutes 5   # chỉnh cửa sổ overlap
-python data_pipeline/run_analytics.py top3_majors_it books_peak_month
-```
-
-| Exit code | Ý nghĩa |
-|---:|---|
-| `0` | Thành công |
-| `1` | Hoàn tất nhưng có cảnh báo/dòng bị từ chối |
-| `2` | Tham số hoặc cấu hình không hợp lệ |
-| `3` | ETL thất bại |
-
-`--drop-dwh` xoá toàn bộ Data Warehouse, chỉ dùng khi chủ động dựng lại từ đầu.
-</details>
-
-## Kiểm thử & CI
-
-```powershell
-cd backend;       pytest -v
-cd data_pipeline; pytest -v
-cd frontend;      npm ci; npm run build
-```
-
-GitHub Actions chạy 3 job độc lập: **Backend** (Ruff + Pytest), **Data Pipeline** (Ruff + Pytest), **Frontend** (TypeScript + Vite build). SQL Server integration test là opt-in, chỉ chạy trên database có tên kết thúc bằng `_test` để tránh ghi nhầm dữ liệu thật. Xem [docs/CI.md](docs/CI.md) và [docs/SQLSERVER_INTEGRATION_TESTING.md](docs/SQLSERVER_INTEGRATION_TESTING.md).
-
-## Cấu trúc dự án
+## Repository structure
 
 ```text
 cho-troi-uit/
-├── backend/            # FastAPI: API, models, security, tests
-├── frontend/           # React + TypeScript (pages, components, hooks)
-├── data_pipeline/      # ETL, scheduler, analytics SQL, tests
-├── database_scripts/   # Schema, seed, migrations, diagnostics
-├── docs/               # Thiết kế, ERD, runbook, API contract
-├── scripts/            # Docker init
+├── backend/            # FastAPI application, security, models and tests
+├── frontend/           # React + TypeScript application
+├── data_pipeline/
+│   ├── etl/            # Extract, transform, load and DWH schema
+│   ├── analytics/      # SQL analytical queries
+│   └── tests/
+├── database_scripts/   # Initial schema, seed data and migrations
+├── docs/               # API contract, ERD, DWH and operational docs
+├── scripts/            # Database and container initialization
 └── docker-compose.yml
 ```
 
-## API
+## Documentation
 
-~40 endpoint REST. Tài liệu tương tác: `http://localhost:8000/docs` khi backend đang chạy. Hợp đồng đầy đủ: [docs/api_contract.md](docs/api_contract.md).
+- [API contract](docs/api_contract.md) · [Interactive API docs](http://localhost:8000/docs) when running the backend locally
+- [OLTP Entity Relationship Diagram](docs/erd.dbml) · [DWH Star Schema](docs/dwh_star_schema.dbml)
+- [DWH SCD Type 2](docs/DWH_SCD2.md) · [ETL automation](docs/ETL_AUTOMATION.md)
+- [Docker Compose guide](docs/DOCKER_COMPOSE.md) · [Identity and security](docs/IDENTITY_SECURITY.md)
+- [DB6 rollout checklist](docs/DB6_ROLLOUT_CHECKLIST.md) · [SQL Server integration testing](docs/SQLSERVER_INTEGRATION_TESTING.md)
 
-| Nhóm | Ví dụ |
-|---|---|
-| Auth | `POST /api/auth/register`, `/login`, `/logout` |
-| Sản phẩm | `GET/POST /api/products`, `PATCH /api/products/{id}` |
-| Giao dịch | `POST /api/transactions`, `/{id}/accept`, `/{id}/confirm-completion`, `/{id}/reviews` |
-| Tài khoản | `GET/PATCH /api/users/me`, `/api/transactions/purchases`, `/sales` |
-| Admin | `/api/admin/users`, `/role-assignments`, `/role-events` |
+## Project boundaries
 
-## Tài liệu thiết kế
+- Payments, shipping, and delivery tracking are not integrated; buyer and seller arrange payment and handover outside the platform.
+- SCD Type 2 history starts when the feature is enabled. Changes that happened earlier cannot be reconstructed from the current OLTP snapshot.
+- The included Docker configuration is intended for local development, not a production security baseline.
 
-- [ERD OLTP](docs/erd.dbml) · [DWH Star Schema](docs/dwh_star_schema.dbml) · [DWH SCD Type 2](docs/DWH_SCD2.md)
-- [ETL Automation](docs/ETL_AUTOMATION.md): scheduler, retry, watermark, giám sát
-- [Thiết kế sự kiện giao dịch](docs/DB4_TRANSACTION_EVENT_DESIGN_2026-11-12.md) · [Báo cáo & kiểm duyệt](docs/DB6B_REPORTING_MODERATION_DESIGN_2026-11-13.md) · [Admin controls](docs/DB6D_ADMIN_CONTROLS_DESIGN_2026-11-13.md)
-- [Design Profile](docs/DESIGN_PROFILE.md): định hướng UI và design tokens
+---
 
-## Giới hạn hiện tại
+<div align="center">
 
-- Chưa có khoá/xoá tài khoản, kháng nghị (appeals), phân quyền hàng loạt.
-- Không tích hợp thanh toán, vận chuyển hay theo dõi giao hàng.
-- Lịch sử SCD Type 2 chỉ được ghi từ khi bật tính năng; ETL không thể dựng lại thay đổi cũ mà OLTP chưa lưu.
+**Built by [Hà Văn Nghiệp](https://github.com/Nghiepcoder17v) · UIT**
 
-## Đóng góp
-
-Làm việc trên nhánh `feat/*`, `fix/*`, `test/*` hoặc `docs/*`, mở Pull Request vào `main` và chờ CI xanh trước khi merge.
-
-## Tác giả
-
-**Hà Văn Nghiệp**, sinh viên UIT · [@Nghiepcoder17v](https://github.com/Nghiepcoder17v)
+</div>
